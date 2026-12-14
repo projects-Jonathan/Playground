@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Studies — Fourier Rebuild</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Baskerville&family=JetBrains+Mono:wght@400;500&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #070b12; --panel: #0a0f18; --line: #1a2331; --text: #e9ede8; --dim: #6c7786;
+    --faint: #3a4453; --mint: #6fe3c1; --amber: #f2b56b; --coral: #f08a6c; --violet: #c79cf0;
+    --serif: "Libre Baskerville", Baskerville, Georgia, serif;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }
+  body { min-height: 100vh; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 0 40px 48px; }
+  .mono { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  .mint { color: var(--mint); }
+
+  header.top { display: flex; justify-content: space-between; align-items: center; padding: 22px 0 18px; border-bottom: 1px solid var(--line); }
+  header.top .brand { letter-spacing: .5em; }
+  header.top .file { color: var(--text); max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .hero { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 30px 0 14px; }
+  h1, h2 { font-family: var(--serif); font-weight: 400; margin: 0; letter-spacing: -.01em; }
+  h1 { font-size: clamp(34px, 4.4vw, 62px); line-height: 1.05; }
+  h2 { font-size: clamp(26px, 2.8vw, 40px); }
+  .stat { display: flex; align-items: baseline; gap: 14px; white-space: nowrap; }
+  .stat .big { font-family: var(--mono); font-size: clamp(24px, 2.6vw, 40px); color: var(--text); letter-spacing: 0; text-transform: none; }
+
+  .subrow { display: flex; justify-content: space-between; padding: 4px 0 10px; }
+  .canvasbox { position: relative; }
+  canvas { display: block; width: 100%; }
+  #dots { height: 440px; cursor: pointer; }
+  .chlabel { position: absolute; left: -22px; font-family: var(--mono); font-size: 11px; color: var(--dim); }
+  #mix { height: 90px; }
+  .divider { border-top: 1px solid var(--line); }
+
+  /* controls */
+  .controls { display: grid; grid-template-columns: auto 1fr auto; gap: 28px; align-items: center; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 14px; }
+  .btn { background: transparent; color: var(--text); border: 1px solid var(--faint); border-radius: 999px; padding: 9px 16px; font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+  .btn:hover { border-color: var(--mint); color: var(--mint); }
+  .btn.solid { background: var(--mint); color: #04110c; border-color: var(--mint); }
+  .btn.solid:hover { color: #04110c; filter: brightness(1.1); }
+  .play { width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--mint); background: transparent; color: var(--mint); cursor: pointer; display: grid; place-items: center; }
+  .play:hover { background: rgba(111,227,193,.1); }
+  .transport { display: flex; align-items: center; gap: 16px; }
+  .seg { display: inline-flex; border: 1px solid var(--faint); border-radius: 999px; overflow: hidden; }
+  .seg button { background: transparent; color: var(--dim); border: 0; padding: 8px 14px; font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+  .seg button.on { background: var(--mint); color: #04110c; }
+
+  .kbox { display: flex; flex-direction: column; gap: 10px; }
+  .kline { display: flex; align-items: baseline; justify-content: space-between; }
+  .kval { font-family: var(--mono); font-size: 28px; color: var(--text); }
+  .kval small { font-size: 12px; color: var(--dim); letter-spacing: .08em; margin-left: 8px; }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; cursor: pointer; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, var(--mint) var(--p, 50%), var(--faint) var(--p, 50%)); }
+  input[type=range]::-moz-range-track { height: 2px; background: var(--faint); }
+  input[type=range]::-moz-range-progress { height: 2px; background: var(--mint); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--text); margin-top: -7px; box-shadow: 0 0 12px rgba(111,227,193,.7); }
+  input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--text); box-shadow: 0 0 12px rgba(111,227,193,.7); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { background: transparent; border: 1px solid var(--line); color: var(--dim); border-radius: 999px; padding: 4px 10px; font-family: var(--mono); font-size: 11px; cursor: pointer; }
+  .chip:hover, .chip.on { border-color: var(--mint); color: var(--mint); }
+  .right { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+  #seek { width: 260px; }
+
+  .caption { display: flex; justify-content: space-between; align-items: baseline; padding: 18px 0 10px; font-size: 19px; }
+  .progress { height: 2px; background: var(--line); }
+  .progress > div { height: 100%; width: 0; background: var(--mint); }
+
+  section.chapter { padding-top: 54px; }
+  .chapter-head { display: flex; justify-content: space-between; align-items: flex-end; padding-bottom: 14px; }
+
+  /* slice table */
+  table.slice { width: 100%; border-collapse: collapse; }
+  table.slice th { text-align: left; font-family: var(--mono); font-weight: 400; font-size: 10px; letter-spacing: .1em; color: var(--dim); padding: 0 8px 8px 0; }
+  table.slice td { border-top: 1px solid var(--line); padding: 6px 8px 6px 0; font-family: var(--mono); font-size: 15px; height: 46px; }
+  table.slice td.wave { width: 58%; }
+  table.slice td.wave canvas { height: 36px; }
+  table.slice tr.off td { opacity: .25; }
+  table.slice tr.sum td { height: 96px; }
+  table.slice tr.sum td.wave canvas { height: 84px; }
+
+  #overview { height: 300px; cursor: pointer; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; padding: 20px 0; border-top: 1px solid var(--line); margin-top: 14px; }
+  .stats .v { font-family: var(--mono); font-size: 24px; margin-top: 6px; }
+
+  /* landing */
+  #landing { position: fixed; inset: 0; background: rgba(7,11,18,.94); display: grid; place-items: center; z-index: 10; }
+  #landing.hidden { display: none; }
+  .drop { width: min(680px, 90vw); border: 1px dashed var(--faint); border-radius: 18px; padding: 56px 40px; text-align: center; }
+  .drop.over { border-color: var(--mint); background: rgba(111,227,193,.04); }
+  .drop p { color: var(--dim); line-height: 1.6; margin: 18px 0 28px; }
+  .drop .row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  #loadbar { margin-top: 28px; display: none; }
+  #loadbar .progress { margin-top: 10px; }
+  .hint { margin-top: 14px; }
+  footer { padding-top: 40px; color: var(--dim); font-size: 13px; line-height: 1.6; max-width: 820px; }
+
+  @media (max-width: 900px) {
+    .wrap { padding: 0 18px 40px; }
+    .controls { grid-template-columns: 1fr; }
+    .right { align-items: flex-start; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    #dots { height: 340px; }
+    .chlabel { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="landing">
+  <div class="drop" id="drop">
+    <div class="mono" style="letter-spacing:.5em">Sound Studies / Fourier</div>
+    <h1 style="margin-top:22px">Rebuild a song from sine tones.</h1>
+    <p>Drop an MP3 (or any audio file) here. Every 42.67&nbsp;ms slice is split into 2,048 pure tones.
+      Then choose how many tones to keep and hear the song come back.</p>
+    <div class="row">
+      <button class="btn solid" id="pick">Choose audio file</button>
+      <button class="btn" id="demo">Use demo audio</button>
+    </div>
+    <input type="file" id="file" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a" hidden>
+    <div id="loadbar">
+      <div class="mono" id="loadmsg">Decoding…</div>
+      <div class="progress"><div id="loadprog"></div></div>
+    </div>
+    <div class="mono hint">Everything runs in your browser. Nothing is uploaded.</div>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="top">
+    <div class="mono brand">Sound Studies &nbsp;/&nbsp; Fourier</div>
+    <div class="mono file" id="fname">—</div>
+  </header>
+
+  <div class="hero">
+    <h1 id="title">One pitch per slice.</h1>
+    <div class="stat"><span class="mono" id="statLabel">Tones in this pass</span><span class="big" id="statBig">0</span></div>
+  </div>
+  <div class="subrow">
+    <span class="mono">Stereo &nbsp;/&nbsp; one dot per tone</span>
+    <span class="mono"><span class="mint" id="pageTotal">0 total</span> &nbsp;/&nbsp; <span id="pageLen">6.75 s</span></span>
+  </div>
+  <div class="canvasbox">
+    <span class="chlabel" style="top:4%">R</span>
+    <span class="chlabel" style="bottom:4%">L</span>
+    <canvas id="dots" title="Click to seek"></canvas>
+  </div>
+  <div class="subrow" style="padding-top:12px"><span class="mono">Mix &nbsp;/&nbsp; left + right &nbsp;·&nbsp; <span style="color:var(--text)">bright</span> = rebuilt, faint = original</span><span class="mono" id="mixWin">85.33 ms</span></div>
+  <canvas id="mix"></canvas>
+
+  <div class="controls">
+    <div class="transport">
+      <button class="play" id="play" aria-label="Play">
+        <svg id="playIcon" width="18" height="18" viewBox="0 0 18 18"><path d="M4 2 L16 9 L4 16 Z" fill="currentColor"/></svg>
+      </button>
+      <div>
+        <div class="kval" id="clock" style="font-size:20px">00:00.000</div>
+        <div class="seg" style="margin-top:8px">
+          <button id="mRebuilt" class="on">Rebuilt</button><button id="mOrig">Original</button>
+        </div>
+      </div>
+    </div>
+    <div class="kbox">
+      <div class="kline">
+        <span class="mono">Tones kept per slice</span>
+        <span class="kval" id="kval">1<small>/ 2,048</small></span>
+      </div>
+      <input type="range" id="k" min="0" max="11" step="0.01" value="0">
+      <div class="chips" id="chips"></div>
+    </div>
+    <div class="right">
+      <span class="mono">Position</span>
+      <input type="range" id="seek" min="0" max="1000" step="1" value="0">
+      <span class="mono" id="dur">00:00 / 00:00</span>
+    </div>
+  </div>
+
+  <div class="caption"><span id="caption">Every 42.67 milliseconds, keep only the strongest pitch.</span><span class="mono mint" id="capRight">03 &nbsp;/&nbsp; Pass</span></div>
+  <div class="progress"><div id="songProg"></div></div>
+
+  <section class="chapter">
+    <div class="chapter-head">
+      <h2 id="sliceTitle">The tones from one instant.</h2>
+      <div class="stat"><span class="mono">Slice centre</span><span class="big" id="sliceT">0.000 s</span></div>
+    </div>
+    <div class="mono" style="padding-bottom:14px">One slice = 85.33 ms, sine-windowed &nbsp;·&nbsp; slices overlap by half &nbsp;·&nbsp; the strongest tones in the slice (L+R), loudest first</div>
+    <table class="slice">
+      <thead><tr><th style="width:5%">Tone</th><th style="width:13%">Pitch</th><th style="width:12%">Level</th><th style="width:7%">Sign</th><th>Waveform</th></tr></thead>
+      <tbody id="sliceBody"></tbody>
+    </table>
+  </section>
+
+  <section class="chapter">
+    <div class="chapter-head">
+      <h2>Now the entire song.</h2>
+      <div class="stat"><span class="mono">Tones drawn</span><span class="big" id="allTones">0</span></div>
+    </div>
+    <div class="subrow"><span class="mono" id="ovStart">00:00</span><span class="mono">Time-lapse &nbsp;/&nbsp; both channels &nbsp;/&nbsp; click to seek</span><span class="mono" id="ovEnd">00:00</span></div>
+    <canvas id="overview"></canvas>
+    <div class="stats">
+      <div><div class="mono">Slices</div><div class="v" id="sSlices">—</div></div>
+      <div><div class="mono">Tones kept</div><div class="v" id="sKept">—</div></div>
+      <div><div class="mono">Rebuild accuracy (SNR)</div><div class="v" id="sSnr">—</div></div>
+      <div><div class="mono">Mismatched 16-bit samples</div><div class="v" id="sMis">—</div></div>
+    </div>
+  </section>
+
+  <footer>
+    How it works: the audio is cut into 85.33&nbsp;ms slices (4,096 samples at 48&nbsp;kHz) that overlap by half.
+    Each slice goes through a modified discrete cosine transform (MDCT), a Fourier-type transform
+    that gives 2,048 tones. Each tone has a fixed pitch, a level and a sign (+/−). The slider keeps only the loudest <em>K</em> tones in each slice.
+    The page then runs the inverse transform and overlap-adds the slices back together. With all 2,048 tones kept, the rebuild matches the
+    original sample for sample.
+    <div style="margin-top:14px"><button class="btn" id="another">Load another file</button></div>
+  </footer>
+</div>
+
+<script src="dsp.js"></script>
+<script>
+'use strict';
+const N = 2048, M = 2 * N;
+const mdct = DSP.createMDCT(N);
+const PAGE_HOPS = 158;                 // ≈ 6.74 s per dot-map page at 48 kHz
+const FMIN = 30, FMAX = 16000;
+const $ = (id) => document.getElementById(id);
+
+const S = {
+  ctx: null, sr: 48000, len: 0, nch: 0, ch: [], X: [], F: 0, ref: 1, name: '',
+  K: 1, thr: [], mode: 'rebuilt',
+  playing: false, pos: 0, t0: 0, startSample: 0, schedPos: 0, schedTime: 0, sources: [], timer: 0,
+  gain: null, version: 0,
+};
+
+/* ---------------- colour ---------------- */
+const STOPS = [[0, [80, 140, 255]], [0.33, [95, 224, 200]], [0.58, [236, 214, 160]], [0.78, [242, 160, 108]], [1, [232, 140, 214]]];
+function pitchT(f) { return Math.min(1, Math.max(0, Math.log(f / FMIN) / Math.log(FMAX / FMIN))); }
+function ramp(t) {
+  for (let i = 1; i < STOPS.length; i++) {
+    if (t <= STOPS[i][0]) {
+      const [t0, a] = STOPS[i - 1], [t1, b] = STOPS[i], u = (t - t0) / (t1 - t0);
+      return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+    }
+  }
+  return STOPS[STOPS.length - 1][1];
+}
+const binHz = (k) => ((k + 0.5) * S.sr) / M;
+let binT = new Float32Array(N), binRGB = new Float32Array(N * 3);
+function buildBinTables() {
+  for (let k = 0; k < N; k++) {
+    const f = binHz(k);
+    binT[k] = f < FMIN || f > FMAX ? -1 : pitchT(f);
+    const c = ramp(Math.max(0, binT[k]));
+    binRGB[k * 3] = c[0] / 255; binRGB[k * 3 + 1] = c[1] / 255; binRGB[k * 3 + 2] = c[2] / 255;
+  }
+}
+
+/* ---------------- formatting ---------------- */
+const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+function fmtTime(s, ms) {
+  s = Math.max(0, s);
+  const m = Math.floor(s / 60), r = s - m * 60;
+  return String(m).padStart(2, '0') + ':' + (ms ? r.toFixed(3).padStart(6, '0') : String(Math.floor(r)).padStart(2, '0'));
+}
+const WORDS = { 1: 'One', 2: 'Two', 3: 'Three', 4: 'Four', 5: 'Five', 6: 'Six', 8: 'Eight', 10: 'Ten', 12: 'Twelve', 16: 'Sixteen', 20: 'Twenty', 24: 'Twenty-four', 32: 'Thirty-two', 48: 'Forty-eight', 64: 'Sixty-four' };
+function titleFor(K) {
+  if (K === 1) return 'One pitch per slice.';
+  if (K >= N) return 'All 2,048 pitches.';
+  return (WORDS[K] || fmtInt(K)) + ' pitches.';
+}
+function captionFor(K) {
+  if (K === 1) return 'Every 42.67 milliseconds, keep only the strongest pitch.';
+  if (K <= 8) return 'A handful of tones already traces the melody.';
+  if (K <= 48) return 'The quieter tones fill in the voices.';
+  if (K <= 256) return 'Texture returns: breath, attack, room.';
+  if (K < N) return 'Most of what is left is too quiet to notice.';
+  return 'Every tone kept. The rebuild matches the original sample for sample.';
+}
+
+/* ---------------- loading ---------------- */
+function ensureCtx() {
+  if (!S.ctx) {
+    try { S.ctx = new AudioContext({ sampleRate: 48000 }); } catch (e) { S.ctx = new AudioContext(); }
+    S.gain = S.ctx.createGain(); S.gain.gain.value = 0.9; S.gain.connect(S.ctx.destination);
+  }
+  return S.ctx;
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+function setLoad(msg, p) {
+  $('loadbar').style.display = 'block'; $('loadmsg').textContent = msg;
+  $('loadprog').style.width = (p * 100).toFixed(1) + '%';
+}
+
+async function loadFile(file) {
+  const ctx = ensureCtx();
+  setLoad('Decoding ' + file.name + '…', 0.02);
+  let buf;
+  try { buf = await ctx.decodeAudioData(await file.arrayBuffer()); }
+  catch (e) { setLoad('Could not decode that file. Try an MP3, WAV or OGG.', 0); return; }
+  await useBuffer(buf, file.name.replace(/\.[^.]+$/, ''));
+}
+
+async function useBuffer(buf, name) {
+  pause(); S.ready = false;
+  const maxLen = Math.min(buf.length, buf.sampleRate * 600); // cap at 10 minutes
+  S.sr = buf.sampleRate; S.len = maxLen; S.nch = Math.min(2, buf.numberOfChannels); S.name = name;
+  S.ch = []; for (let c = 0; c < S.nch; c++) S.ch.push(buf.getChannelData(c).subarray(0, maxLen));
+  S.F = Math.ceil(S.len / N) + 1;
+  S.X = []; let ref = 1e-9;
+  for (let c = 0; c < S.nch; c++) {
+    const X = new Float32Array(S.F * N);
+    for (let f = 0; f < S.F; f++) {
+      mdct.forward(S.ch[c], f * N - N, X, f * N);
+      if ((f & 255) === 0) { setLoad('Splitting into tones… ' + (c + 1) + '/' + S.nch, 0.05 + 0.95 * (c * S.F + f) / (S.nch * S.F)); await tick(); }
+    }
+    for (let i = 0; i < X.length; i++) { const a = Math.abs(X[i]); if (a > ref) ref = a; }
+    S.X.push(X);
+  }
+  S.ref = ref; S.pos = 0; S.version++;
+  buildBinTables();
+  $('fname').textContent = name;
+  $('landing').classList.add('hidden'); $('loadbar').style.display = 'none';
+  $('sSlices').textContent = fmtInt(S.F);
+  $('ovEnd').textContent = fmtTime(S.len / S.sr);
+  computeThresholds();
+  S.ready = true;
+  resize();
+  setK(S.K, true);
+}
+
+function makeDemo() {
+  const ctx = ensureCtx(), sr = ctx.sampleRate, dur = 14, len = sr * dur;
+  const buf = ctx.createBuffer(2, len, sr);
+  const L = buf.getChannelData(0), R = buf.getChannelData(1);
+  const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  const melody = [64, 67, 69, 71, 72, 71, 69, 67, 64, 62, 64, 67, 69, 67, 64, 62, 60, 62, 64, 67, 69, 72, 71, 69, 67, 64, 67, 69];
+  const bass = [40, 40, 45, 45, 43, 43, 38, 38, 40, 40, 45, 45, 43, 43];
+  const beat = 0.5;
+  const note = (t0, d, f, amp, pan, harm) => {
+    const a = Math.floor(t0 * sr), b = Math.min(len, Math.floor((t0 + d) * sr));
+    for (let i = a; i < b; i++) {
+      const t = (i - a) / sr, env = Math.min(1, t / 0.012) * Math.exp(-t * 2.2) * Math.min(1, (b - i) / (0.03 * sr));
+      let v = 0;
+      for (let h = 1; h <= harm; h++) v += Math.sin(2 * Math.PI * f * h * t + h) / (h * h * 0.8);
+      v *= amp * env; L[i] += v * (1 - pan); R[i] += v * pan;
+    }
+  };
+  melody.forEach((m, i) => note(i * beat, beat * 0.95, mtof(m), 0.22, 0.38 + 0.25 * Math.sin(i), 6));
+  bass.forEach((m, i) => note(i * 1.0, 0.98, mtof(m), 0.3, 0.5, 4));
+  // a second voice a third above, entering halfway
+  melody.forEach((m, i) => { if (i >= 12) note(i * beat, beat * 0.9, mtof(m + 4), 0.1, 0.75, 3); });
+  // hi-hat noise
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  for (let k = 0; k < dur * 4; k++) {
+    const a = Math.floor(k * 0.25 * sr), n = Math.floor(0.05 * sr);
+    let prev = 0;
+    for (let i = 0; i < n && a + i < len; i++) { const w = rnd(); const hp = w - prev; prev = w; const v = hp * 0.05 * Math.exp(-i / (0.012 * sr)); L[a + i] += v * 0.7; R[a + i] += v; }
+  }
+  useBuffer(buf, 'Demo — synth melody');
+}
+
+/* ---------------- tone selection ---------------- */
+let scratch = new Float64Array(N);
+// Per-slice keep-threshold for the current K, computed lazily (NaN = not yet known).
+function computeThresholds() {
+  if (S.thr.length !== S.nch || S.thr[0].length !== S.F) S.thr = Array.from({ length: S.nch }, () => new Float32Array(S.F));
+  for (const t of S.thr) t.fill(S.K >= N ? 0 : NaN);
+}
+function thrAt(c, f) {
+  let t = S.thr[c][f];
+  if (t !== t) { // NaN
+    t = DSP.kthLargestAbs(S.X[c], f * N, N, S.K, scratch);
+    if (t === 0) t = 1e-30;
+    S.thr[c][f] = t;
+  }
+  return t;
+}
+
+// Synthesise n samples starting at sample s for every channel.
+function synth(s, n, mode) {
+  const out = [];
+  for (let c = 0; c < S.nch; c++) {
+    const y = new Float32Array(n);
+    if (mode === 'original') {
+      for (let i = 0; i < n; i++) { const j = s + i; y[i] = j >= 0 && j < S.len ? S.ch[c][j] : 0; }
+    } else {
+      const f0 = Math.max(0, Math.floor(s / N)), f1 = Math.min(S.F - 1, Math.ceil((s + n) / N));
+      for (let f = f0; f <= f1; f++) mdct.inverseAdd(S.X[c], f * N, y, f * N - N - s, thrAt(c, f));
+    }
+    out.push(y);
+  }
+  return out;
+}
+
+/* ---------------- playback (streams rebuilt audio just ahead of the playhead) ---------------- */
+const BLOCK = 4 * N;
+function currentPos() {
+  if (!S.playing) return S.pos;
+  return Math.min(S.len, S.startSample + Math.max(0, S.ctx.currentTime - S.t0) * S.sr);
+}
+function pump() {
+  const ctx = S.ctx, ahead = document.hidden ? 3 : 0.35;
+  while (S.schedTime < ctx.currentTime + ahead && S.schedPos < S.len) {
+    const n = Math.min(BLOCK, S.len - S.schedPos);
+    const data = synth(S.schedPos, n, S.mode);
+    const b = ctx.createBuffer(2, n, S.sr);
+    b.copyToChannel(data[0], 0); b.copyToChannel(data[S.nch > 1 ? 1 : 0], 1);
+    const src = ctx.createBufferSource(); src.buffer = b; src.connect(S.gain);
+    src.start(Math.max(S.schedTime, ctx.currentTime));
+    S.sources.push(src);
+    src.onended = () => { S.sources = S.sources.filter((x) => x !== src); };
+    S.schedTime += n / S.sr; S.schedPos += n;
+  }
+  if (S.schedPos >= S.len && ctx.currentTime > S.schedTime) { pause(); S.pos = 0; }
+}
+function play() {
+  if (!S.ready) return;
+  const ctx = ensureCtx(); ctx.resume();
+  if (S.pos >= S.len - 1) S.pos = 0;
+  S.playing = true; S.startSample = Math.floor(S.pos);
+  S.t0 = ctx.currentTime + 0.06; S.schedTime = S.t0; S.schedPos = S.startSample;
+  pump(); S.timer = setInterval(pump, 40);
+  $('playIcon').innerHTML = '<rect x="4" y="3" width="3.5" height="12" fill="currentColor"/><rect x="10.5" y="3" width="3.5" height="12" fill="currentColor"/>';
+}
+function pause() {
+  if (!S.playing) return;
+  S.pos = currentPos(); S.playing = false; clearInterval(S.timer);
+  S.sources.forEach((s) => { try { s.stop(); } catch (e) {} }); S.sources = [];
+  $('playIcon').innerHTML = '<path d="M4 2 L16 9 L4 16 Z" fill="currentColor"/>';
+}
+function seek(p) {
+  const was = S.playing; pause(); S.pos = Math.max(0, Math.min(S.len - 1, p)); if (was) play();
+}
+// Re-schedule soon so a K / mode change is heard quickly.
+function restartStream() { if (S.playing) { const p = currentPos(); pause(); S.pos = p; play(); } }
+
+/* ---------------- K ---------------- */
+const PRESETS = [1, 4, 32, 256, 2048];
+PRESETS.forEach((k) => {
+  const b = document.createElement('button'); b.className = 'chip'; b.textContent = fmtInt(k);
+  b.onclick = () => setK(k); $('chips').appendChild(b);
+});
+let kTimer = 0, statsJob = 0;
+function setK(K, force) {
+  K = Math.max(1, Math.min(N, Math.round(K)));
+  const changed = K !== S.K || force;
+  S.K = K;
+  const v = Math.log2(K);
+  $('k').value = v; $('k').style.setProperty('--p', (v / 11 * 100) + '%');
+  $('kval').innerHTML = fmtInt(K) + '<small>/ 2,048</small>';
+  $('title').textContent = titleFor(K);
+  $('caption').textContent = captionFor(K);
+  $('capRight').innerHTML = 'Pass &nbsp;/&nbsp; ' + (Math.round(v) + 1 < 10 ? '0' : '') + (Math.round(v) + 1) + ' of 12';
+  [...$('chips').children].forEach((c, i) => c.classList.toggle('on', PRESETS[i] === K));
+  if (!S.ready || !changed) return;
+  computeThresholds();
+  dotsKey = ''; sliceKey = '';
+  $('allTones').textContent = fmtInt(K * S.F * S.nch);
+  $('sKept').textContent = (K / N * 100).toFixed(K < 21 ? 2 : 1) + '%';
+  clearTimeout(kTimer);
+  kTimer = setTimeout(() => { renderOverview(); measure(); }, 250);
+}
+$('k').addEventListener('input', (e) => setK(Math.pow(2, +e.target.value)));
+
+/* ---------------- accuracy (runs in the background, in chunks) ---------------- */
+async function measure() {
+  const job = ++statsJob, K = S.K;
+  $('sSnr').textContent = 'measuring…'; $('sMis').textContent = 'measuring…';
+  let sig = 0, err = 0, mis = 0;
+  const chunk = 32 * N;
+  for (let s = 0; s < S.len; s += chunk) {
+    const n = Math.min(chunk, S.len - s), y = synth(s, n, 'rebuilt');
+    for (let c = 0; c < S.nch; c++) {
+      const x = S.ch[c], yc = y[c];
+      for (let i = 0; i < n; i++) {
+        const a = x[s + i], d = a - yc[i];
+        sig += a * a; err += d * d;
+        if ((d < 0 ? -d : d) > 0.5 / 32768) mis++; // off by more than half a 16-bit step
+      }
+    }
+    await tick();
+    if (job !== statsJob) return;
+  }
+  const snr = err === 0 ? Infinity : 10 * Math.log10(sig / err);
+  $('sSnr').textContent = snr > 120 ? 'lossless' : snr.toFixed(1) + ' dB';
+  $('sMis').textContent = fmtInt(mis);
+  $('sMis').style.color = mis === 0 ? 'var(--mint)' : '';
+}
+
+/* ---------------- canvases ---------------- */
+const DPR = () => Math.min(2, window.devicePixelRatio || 1);
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), d = DPR();
+  const w = Math.max(10, Math.round(r.width * d)), h = Math.max(10, Math.round(r.height * d));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; return true; }
+  return false;
+}
+function resize() {
+  ['dots', 'mix', 'overview'].forEach((id) => fit($(id)));
+  dotsKey = ''; sliceKey = '';
+  if (S.ready) renderOverview();
+}
+window.addEventListener('resize', () => { clearTimeout(resize.t); resize.t = setTimeout(resize, 120); });
+
+/* dot map: one splat per kept tone, additive, then tone-mapped */
+let dotsKey = '', dotsCache = null, dotsGlow = null;
+function yFor(t, top, H) {
+  const mid = H / 2, gap = H * 0.025, span = H / 2 - gap - H * 0.05;
+  return top ? mid - gap - t * span : mid + gap + t * span;
+}
+function renderDots(page) {
+  const cv = $('dots'), W = cv.width, H = cv.height;
+  const acc = new Float32Array(W * H * 3);
+  const pageLen = PAGE_HOPS * N, s0 = page * pageLen;
+  const fa = Math.max(0, Math.floor(s0 / N)), fb = Math.min(S.F - 1, Math.ceil((s0 + pageLen) / N));
+  const K = S.K, d = DPR();
+  const rad = Math.round((K <= 2 ? 3.2 : K <= 16 ? 2.4 : K <= 128 ? 1.6 : 1.0) * d);
+  const sigma = rad * 0.55, ker = [];
+  for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+    const g = Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma)); if (g > 0.02) ker.push(dx, dy, g);
+  }
+  const gain = K <= 16 ? 2.4 : K <= 256 ? 1.8 : 1.5;
+  const chans = S.nch > 1 ? [[1, true], [0, false]] : [[0, true], [0, false]];
+  for (const [c, top] of chans) {
+    const X = S.X[c];
+    for (let f = fa; f <= fb; f++) {
+      const x = ((f * N - s0) / pageLen) * W;
+      if (x < -rad || x > W + rad) continue;
+      const base = f * N, th = thrAt(c, f);
+      for (let k = 0; k < N; k++) {
+        const v = X[base + k], a = v < 0 ? -v : v;
+        if (a < th || a === 0 || binT[k] < 0) continue;
+        const db = 20 * Math.log10(a / S.ref);
+        let I = (db + 75) / 75; if (I <= 0) continue; I = I * I * gain;
+        const y = yFor(binT[k], top, H);
+        // small deterministic jitter so dense passes read as a cloud of dots
+        const jx = (((k * 73856093) ^ (f * 19349663)) & 1023) / 1023 - 0.5;
+        const cx = Math.round(x + jx * 2.5 * d), cy = Math.round(y);
+        const r = binRGB[k * 3], gg = binRGB[k * 3 + 1], b = binRGB[k * 3 + 2];
+        for (let q = 0; q < ker.length; q += 3) {
+          const px = cx + ker[q], py = cy + ker[q + 1];
+          if (px < 0 || py < 0 || px >= W || py >= H) continue;
+          const o = (py * W + px) * 3, w = ker[q + 2] * I;
+          acc[o] += r * w; acc[o + 1] += gg * w; acc[o + 2] += b * w;
+        }
+      }
+    }
+  }
+  const img = new ImageData(W, H), px = img.data;
+  for (let i = 0, j = 0; i < acc.length; i += 3, j += 4) {
+    const r = acc[i], g = acc[i + 1], b = acc[i + 2];
+    const m = Math.max(r, g, b);
+    if (m === 0) continue;
+    // soft clip that keeps hue, bleeds to white when very bright
+    const L = 1 - Math.exp(-m * 1.6), s = L / m, white = Math.max(0, m - 1.5) * 0.25;
+    px[j] = Math.min(255, (r * s + white) * 255); px[j + 1] = Math.min(255, (g * s + white) * 255); px[j + 2] = Math.min(255, (b * s + white) * 255);
+    px[j + 3] = 255;
+  }
+  dotsCache = document.createElement('canvas'); dotsCache.width = W; dotsCache.height = H;
+  dotsCache.getContext('2d').putImageData(img, 0, 0);
+  dotsGlow = document.createElement('canvas'); dotsGlow.width = W; dotsGlow.height = H;
+  const g = dotsGlow.getContext('2d'); g.filter = `blur(${5 * d}px)`; g.drawImage(dotsCache, 0, 0);
+  // tones in this page
+  let total = 0; for (let f = fa; f <= fb; f++) if (f * N >= s0 && f * N < s0 + pageLen) total++;
+  pageFrames = { s0, pageLen, total: total * S.nch };
+}
+let pageFrames = { s0: 0, pageLen: 1, total: 0 };
+
+function drawDots(pos) {
+  const cv = $('dots'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const pageLen = PAGE_HOPS * N, page = Math.floor(pos / pageLen);
+  const key = [S.version, S.K, page, W, H].join('|');
+  if (key !== dotsKey) { renderDots(page); dotsKey = key; }
+  ctx.clearRect(0, 0, W, H);
+  // centre line + faint grid
+  ctx.strokeStyle = '#141c28'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, H / 2 + .5); ctx.lineTo(W, H / 2 + .5); ctx.stroke();
+  const px = ((pos - pageFrames.s0) / pageLen) * W;
+  // future: dimmed
+  ctx.globalAlpha = 0.16; ctx.drawImage(dotsCache, 0, 0); ctx.globalAlpha = 1;
+  // past: bright + glow
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, px, H); ctx.clip();
+  ctx.fillStyle = '#070b12'; ctx.fillRect(0, 0, px, H);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.7; ctx.drawImage(dotsGlow, 0, 0); ctx.globalAlpha = 1;
+  ctx.drawImage(dotsCache, 0, 0);
+  ctx.restore();
+  // playhead
+  const d = DPR();
+  ctx.fillStyle = 'rgba(233,237,232,.75)'; ctx.fillRect(Math.round(px), 0, Math.max(1, d), H);
+  ctx.fillStyle = '#6fe3c1'; ctx.beginPath(); ctx.moveTo(px - 5 * d, 0); ctx.lineTo(px + 5 * d, 0); ctx.lineTo(px, 7 * d); ctx.fill();
+  // stats
+  const done = Math.max(0, Math.min(pageFrames.total, Math.floor((pos - pageFrames.s0) / N + 1) * S.nch));
+  $('statBig').textContent = fmtInt(done * S.K);
+  $('pageTotal').textContent = fmtInt(pageFrames.total * S.K) + ' total';
+  $('pageLen').textContent = (pageLen / S.sr).toFixed(2) + ' s';
+}
+
+/* mix strip: rebuilt (bright) over original (faint) */
+function drawMix(pos) {
+  const cv = $('mix'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const n = M, s = Math.floor(pos - n / 2);
+  const reb = synth(s, n, 'rebuilt'), org = synth(s, n, 'original');
+  const mixArr = (a) => { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = (a[0][i] + a[a.length - 1][i]) / 2; return o; };
+  const r = mixArr(reb), o = mixArr(org);
+  let peak = 0.05; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(o[i]), Math.abs(r[i]));
+  const d = DPR();
+  ctx.strokeStyle = '#141c28'; ctx.beginPath(); ctx.moveTo(0, H / 2 + .5); ctx.lineTo(W, H / 2 + .5); ctx.stroke();
+  const line = (arr, style, w, glow) => {
+    ctx.beginPath();
+    for (let x = 0; x < W; x++) {
+      const v = arr[Math.floor((x / W) * n)], y = H / 2 - (v / peak) * H * 0.44;
+      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.strokeStyle = style; ctx.lineWidth = w * d; ctx.shadowColor = glow || 'transparent'; ctx.shadowBlur = glow ? 10 * d : 0; ctx.stroke();
+    ctx.shadowBlur = 0;
+  };
+  line(o, 'rgba(233,237,232,.22)', 1);
+  line(r, '#6fe3c1', 1.4, 'rgba(111,227,193,.6)');
+}
+
+/* slice table */
+let sliceKey = '';
+const ROWS = 6, ROW_COLORS = ['#6fe3c1', '#f08a6c', '#f2d36b', '#7fa8ff', '#c79cf0', '#f2a6c9'];
+(function buildSlice() {
+  const tb = $('sliceBody');
+  for (let i = 0; i < ROWS; i++) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td style="color:${ROW_COLORS[i]}">${String(i + 1).padStart(2, '0')}</td><td class="hz" style="color:${ROW_COLORS[i]}"></td><td class="db" style="color:${ROW_COLORS[i]}"></td><td class="sg"></td><td class="wave"><canvas></canvas></td>`;
+    tb.appendChild(tr);
+  }
+  const tr = document.createElement('tr'); tr.className = 'sum';
+  tr.innerHTML = `<td>Sum</td><td colspan="3" class="mono mint" id="sumLabel">Running total</td><td class="wave"><canvas></canvas></td>`;
+  tb.appendChild(tr);
+})();
+function drawWave(cv, arr, color, glow, faint) {
+  fit(cv);
+  const ctx = cv.getContext('2d'), W = cv.width, H = cv.height, d = DPR();
+  ctx.clearRect(0, 0, W, H);
+  let peak = 1e-9; for (const a of [arr, faint]) if (a) for (let i = 0; i < a.length; i++) peak = Math.max(peak, Math.abs(a[i]));
+  const plot = (a, style, w, g, scale) => {
+    ctx.beginPath();
+    for (let x = 0; x < W; x++) {
+      const v = a[Math.floor((x / W) * a.length)], y = H / 2 - (v / scale) * H * 0.45;
+      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.strokeStyle = style; ctx.lineWidth = w * d; ctx.shadowColor = g || 'transparent'; ctx.shadowBlur = g ? 8 * d : 0; ctx.stroke(); ctx.shadowBlur = 0;
+  };
+  if (faint) plot(faint, 'rgba(233,237,232,.2)', 1, null, peak);
+  plot(arr, color, 1.3, glow, faint ? peak : sliceScale);
+}
+let sliceScale = 1;
+function drawSlice(pos) {
+  const f = Math.max(0, Math.min(S.F - 1, Math.round(pos / N)));
+  const key = [S.version, S.K, f].join('|');
+  if (key === sliceKey) return; sliceKey = key;
+  $('sliceT').textContent = ((f * N) / S.sr).toFixed(3) + ' s';
+  const mid = new Float32Array(N);
+  for (let k = 0; k < N; k++) { let v = 0; for (let c = 0; c < S.nch; c++) v += S.X[c][f * N + k]; mid[k] = v / S.nch; }
+  const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => Math.abs(mid[b]) - Math.abs(mid[a]));
+  const rows = $('sliceBody').children;
+  sliceScale = Math.abs(mid[order[0]]) * mdct.scale || 1;
+  const tmp = new Float64Array(M);
+  for (let i = 0; i < ROWS; i++) {
+    const k = order[i], v = mid[k], tr = rows[i];
+    const amp = Math.abs(v) * mdct.scale;
+    tr.classList.toggle('off', i >= S.K);
+    tr.querySelector('.hz').textContent = binHz(k).toFixed(1) + ' Hz';
+    tr.querySelector('.db').textContent = amp > 0 ? (20 * Math.log10(amp)).toFixed(1) + ' dB' : '−∞';
+    tr.querySelector('.sg').textContent = v >= 0 ? '+' : '−';
+    drawWave(tr.querySelector('canvas'), mdct.toneWave(k, v, tmp), ROW_COLORS[i], ROW_COLORS[i] + '99');
+  }
+  // sum of all kept tones in this slice vs all 2,048
+  const thr = S.K >= N ? 0 : DSP.kthLargestAbs(mid, 0, N, S.K, scratch);
+  const kept = new Float32Array(M), all = new Float32Array(M);
+  mdct.inverseAdd(mid, 0, kept, 0, thr || 1e-30);
+  mdct.inverseAdd(mid, 0, all, 0, 0);
+  $('sumLabel').innerHTML = `Running total &nbsp;·&nbsp; ${fmtInt(Math.min(S.K, N))} tone${S.K > 1 ? 's' : ''}<br><span style="color:var(--dim)">faint: all 2,048</span>`;
+  drawWave(rows[ROWS].querySelector('canvas'), kept, '#e9ede8', 'rgba(233,237,232,.5)', all);
+}
+
+/* whole-song overview */
+let ovCache = null;
+function renderOverview() {
+  const cv = $('overview'); fit(cv);
+  const W = cv.width, H = cv.height;
+  const grid = new Float32Array(W * H);
+  // each bin paints the rows between its lower and upper edge frequency (no gaps at low pitch)
+  const rowA = new Int32Array(N), rowB = new Int32Array(N);
+  const rowAt = (hz) => Math.round((1 - pitchT(hz)) * (H - 1));
+  for (let k = 0; k < N; k++) {
+    const lo = (k * S.sr) / M, hi = ((k + 1) * S.sr) / M;
+    if (hi < FMIN || lo > FMAX) { rowA[k] = -1; continue; }
+    rowA[k] = rowAt(Math.min(FMAX, hi)); rowB[k] = Math.max(rowA[k], rowAt(Math.max(FMIN, lo)) - 1);
+  }
+  for (let c = 0; c < S.nch; c++) {
+    const X = S.X[c];
+    for (let f = 0; f < S.F; f++) {
+      const c0 = Math.floor((f / S.F) * W), c1 = Math.max(c0 + 1, Math.floor(((f + 1) / S.F) * W));
+      const base = f * N, th = thrAt(c, f);
+      for (let k = 0; k < N; k++) {
+        const v = X[base + k], a = v < 0 ? -v : v;
+        if (a < th || a === 0 || rowA[k] < 0) continue;
+        for (let r = rowA[k]; r <= rowB[k]; r++) for (let x = c0; x < c1 && x < W; x++) {
+          const o = r * W + x; if (a > grid[o]) grid[o] = a;
+        }
+      }
+    }
+  }
+  const img = new ImageData(W, H), px = img.data;
+  for (let y = 0; y < H; y++) {
+    const c = ramp(1 - y / (H - 1));
+    for (let x = 0; x < W; x++) {
+      const v = grid[y * W + x]; if (!v) continue;
+      let I = (20 * Math.log10(v / S.ref) + 80) / 80; if (I <= 0) continue; I = Math.min(1, Math.pow(I, 1.25) * 1.15);
+      const j = (y * W + x) * 4;
+      px[j] = c[0] * I; px[j + 1] = c[1] * I; px[j + 2] = c[2] * I; px[j + 3] = 255;
+    }
+  }
+  ovCache = document.createElement('canvas'); ovCache.width = W; ovCache.height = H;
+  ovCache.getContext('2d').putImageData(img, 0, 0);
+}
+function drawOverview(pos) {
+  const cv = $('overview'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (ovCache) ctx.drawImage(ovCache, 0, 0);
+  const x = (pos / S.len) * W, d = DPR();
+  ctx.fillStyle = '#6fe3c1'; ctx.fillRect(Math.round(x), 0, Math.max(1, d), H);
+}
+
+/* ---------------- main loop ---------------- */
+function frame() {
+  if (S.ready) {
+    const pos = currentPos();
+    drawDots(pos); drawMix(pos); drawSlice(pos); drawOverview(pos);
+    $('clock').textContent = fmtTime(pos / S.sr, true);
+    $('dur').textContent = fmtTime(pos / S.sr) + ' / ' + fmtTime(S.len / S.sr);
+    if (!seeking) $('seek').value = Math.round((pos / S.len) * 1000);
+    $('songProg').style.width = (pos / S.len * 100) + '%';
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- wiring ---------------- */
+$('pick').onclick = () => $('file').click();
+$('another').onclick = () => { pause(); $('landing').classList.remove('hidden'); };
+$('file').onchange = (e) => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ''; };
+$('demo').onclick = () => { setLoad('Synthesising demo…', 0.02); setTimeout(makeDemo, 20); };
+const drop = $('drop');
+['dragenter', 'dragover'].forEach((ev) => window.addEventListener(ev, (e) => { e.preventDefault(); $('landing').classList.remove('hidden'); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach((ev) => window.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+window.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+
+$('play').onclick = () => (S.playing ? pause() : play());
+const setMode = (m) => { S.mode = m; $('mRebuilt').classList.toggle('on', m === 'rebuilt'); $('mOrig').classList.toggle('on', m === 'original'); restartStream(); };
+$('mRebuilt').onclick = () => setMode('rebuilt');
+$('mOrig').onclick = () => setMode('original');
+let seeking = false;
+$('seek').addEventListener('input', (e) => { seeking = true; S.pos = (e.target.value / 1000) * S.len; if (!S.playing) return; });
+$('seek').addEventListener('change', (e) => { seeking = false; seek((e.target.value / 1000) * S.len); });
+const clickSeek = (cv, toPos) => cv.addEventListener('click', (e) => { const r = cv.getBoundingClientRect(); seek(toPos((e.clientX - r.left) / r.width)); });
+clickSeek($('overview'), (u) => u * S.len);
+clickSeek($('dots'), (u) => pageFrames.s0 + u * pageFrames.pageLen);
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.code === 'Space') { e.preventDefault(); S.playing ? pause() : play(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); setK(S.K * 2); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); setK(S.K / 2); }
+  if (e.key === 'o') setMode(S.mode === 'original' ? 'rebuilt' : 'original');
+});
+
+setK(1, true);
+requestAnimationFrame(frame);
+// URL options: ?demo loads the demo, &k=32 sets tones per slice, &t=5 seeks to 5 s
+(function urlOptions() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('demo')) return;
+  makeDemo();
+  const wait = setInterval(() => {
+    if (!S.ready) return;
+    clearInterval(wait);
+    if (q.has('k')) setK(+q.get('k'));
+    if (q.has('t')) seek(+q.get('t') * S.sr);
+  }, 50);
+})();
+</script>
+</body>
+</html>
