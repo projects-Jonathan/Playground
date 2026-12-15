@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PNG to XTH converter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#111214,#e9eaec);--mut:light-dark(#5d6168,#9a9ea6);--pan:light-dark(#fff,#1e2024);--line:light-dark(#d3d5d9,#2d3036);--acc:#ff4f00}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{max-width:1240px;margin:0 auto;padding:28px 20px 8px}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;font-weight:600;margin:0 0 8px;letter-spacing:-.02em}
+header p{margin:0;color:var(--mut);max-width:62ch}
+.back{display:inline-block;margin-bottom:18px;color:var(--mut);text-decoration:none;font-size:14px}
+.back:hover{color:var(--acc)}
+</style>
+<header>
+<a class="back" href="../index.html">← All tools</a>
+<h1>PNG to XTH</h1>
+<p>Turn any picture into an Xteink .xth image (4 shades of grey). Everything runs in your browser, so nothing is uploaded.</p>
+</header>
+
+<style>
+main{max-width:1240px;margin:0 auto;padding:16px 20px 40px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,400px);gap:28px;align-items:start}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}}
+.stage{display:grid;justify-items:center;gap:12px}
+.dev{background:#1b1c1f;border-radius:26px;padding:22px 18px 44px;box-shadow:0 18px 40px -18px #0008;position:relative;width:min(100%,420px)}
+.dev::after{content:"";position:absolute;left:50%;bottom:16px;width:44px;height:8px;border-radius:4px;background:#2c2e33;translate:-50% 0}
+.scr{background:#f4f4f0;border-radius:4px;display:grid;place-items:center;aspect-ratio:480/800;overflow:hidden}
+#cv{width:100%;height:100%;object-fit:contain;display:block}
+.read{font-variant-numeric:tabular-nums;color:var(--mut);font-size:14px;text-align:center}
+.read b{color:var(--ink);font-weight:500}
+</style>
+<main>
+<section class="stage" aria-label="Preview">
+<div class="dev"><div class="scr" id="scr"><canvas id="cv" width="480" height="800"></canvas></div></div>
+<div class="read" id="read"></div>
+</section>
+
+<style>
+.pan{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:18px;display:grid;gap:18px}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;cursor:pointer;color:var(--mut)}
+.drop.on,.drop:hover{border-color:var(--acc);color:var(--ink)}
+.drop strong{display:block;color:var(--ink);font-weight:500}
+#q{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+#q li{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#q button{border:0;background:none;padding:8px 10px;min-height:40px;cursor:pointer;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#q li.cur{border-color:var(--acc);box-shadow:inset 3px 0 var(--acc)}
+#q .x{color:var(--mut);padding:8px 10px}
+label.f{display:grid;gap:6px;font-size:14px;color:var(--mut)}
+label.f span{display:flex;justify-content:space-between}
+label.f output{color:var(--ink);font-variant-numeric:tabular-nums}
+select,input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px;font-size:16px;width:100%}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;min-height:44px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.btn{border:1px solid var(--line);background:var(--bg);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer;font-weight:500}
+.go{background:var(--acc);border-color:var(--acc);color:#fff}
+.go:disabled{opacity:.5;cursor:default}
+.chk{display:flex;align-items:center;gap:10px;font-size:15px;min-height:44px}
+.chk input{width:20px;height:20px;accent-color:var(--acc)}
+
+.hint{font-size:14px;color:var(--mut);margin:-8px 0 0}
+#cv{touch-action:none;cursor:grab}#cv.drag{cursor:grabbing}
+#st{font-size:14px;color:var(--mut);margin:0;min-height:1.5em}
+#cust[hidden]{display:none}
+</style>
+<section class="pan" aria-label="Settings">
+<div class="drop" id="drop" tabindex="0" role="button"><strong>Choose pictures or drop them here</strong>PNG, JPG, WebP, GIF, BMP, or a .xth to preview<input type="file" id="file" accept="image/*,.xth" multiple hidden></div>
+<ul id="q"></ul>
+
+<label class="f">Screen
+<select id="pre"><option value="x4">X4 / X4 Pro — 480 × 800</option><option value="x3">X3 — 528 × 792</option><option value="custom">Custom size</option></select></label>
+<div class="row" id="cust" hidden>
+<label class="f">Width<input type="number" id="cw" min="8" max="2000"></label>
+<label class="f">Height<input type="number" id="ch" min="8" max="2000" step="8"></label>
+</div>
+
+<div class="seg" role="group" aria-label="Fit"><button id="fc">Fill and crop</button><button id="ft">Show whole picture</button></div>
+
+<label class="f"><span>Zoom <output id="zo"></output></span><input type="range" id="zm" min="100" max="400" step="5"></label>
+<p class="hint">Drag the preview to choose which part of the picture to use. Scroll or pinch on it to zoom.</p>
+<label class="f"><span>Brightness <output id="bo"></output></span><input type="range" id="bri" min="-50" max="50"></label>
+<label class="f"><span>Contrast <output id="co"></output></span><input type="range" id="con" min="-50" max="80"></label>
+
+<div class="row">
+<button class="btn" id="rot">Rotate 90°</button>
+<button class="btn" id="ctr">Centre picture</button>
+</div>
+<button class="btn" id="rst">Reset brightness and contrast</button>
+<label class="chk"><input type="checkbox" id="dit"> Dither (smoother shading, best for photos and art)</label>
+
+<div class="row">
+<button class="btn go" id="s1">Save this one</button>
+<button class="btn" id="sa">Save all</button>
+</div>
+<p id="st" role="status"></p>
+</section>
+</main>
+
+<style>
+footer{max-width:1240px;margin:0 auto;padding:0 20px 40px;color:var(--mut);font-size:14px}
+footer p{max-width:70ch;margin:0 0 6px}
+</style>
+<footer>
+<p>Files save as a .zip. Unzip it and copy the .xth to your SD card.</p>
+<p>See-through parts of a PNG turn white. Pictures with large flat areas often look cleaner with dithering turned off.</p>
+</footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const PRE={x4:[480,800],x3:[528,792]},G=[255,85,170,0],M=[3,1,2,0];
+const D={pre:'x4',w:480,h:800,fit:'cover',dither:true,bri:0,con:0};
+let S={...D};
+try{Object.assign(S,JSON.parse(localStorage.getItem('xth-s')||'{}'))}catch(e){}
+const keep=()=>{try{localStorage.setItem('xth-s',JSON.stringify(S))}catch(e){}};
+let items=[],cur=-1,raf=0;
+const cv=$('cv'),cx=cv.getContext('2d');
+const wk=document.createElement('canvas'),wx=wk.getContext('2d',{willReadFrequently:true});
+const dlP=(window.claude&&claude.use)?claude.use('downloads').catch(()=>null):Promise.resolve(null);
+const st=t=>$('st').textContent=t;
+const dims=()=>S.pre=='custom'?[S.w,S.h]:PRE[S.pre];
+const clean=n=>(n.replace(/\.[^.]+$/,'').replace(/[^\p{L}\p{N} ._-]+/gu,'_').trim()||'image').slice(0,80);
+
+function levels(it){
+  const [w,h]=dims();wk.width=w;wk.height=h;
+  wx.setTransform(1,0,0,1,0,0);wx.fillStyle='#fff';wx.fillRect(0,0,w,h);
+  const iw=it.img.width,ih=it.img.height,r=it.rot,sw=r%180?ih:iw,sh=r%180?iw:ih;
+  const s=(S.fit=='cover'?Math.max(w/sw,h/sh):Math.min(w/sw,h/sh))*it.z;
+  clamp(it,sw*s,sh*s,w,h);
+  wx.imageSmoothingEnabled=true;wx.imageSmoothingQuality='high';
+  wx.translate(w/2+it.ox,h/2+it.oy);wx.rotate(r*Math.PI/180);wx.drawImage(it.img,-iw*s/2,-ih*s/2,iw*s,ih*s);
+  const px=wx.getImageData(0,0,w,h).data,n=w*h,g=new Float32Array(n),k=1+S.con/100,b=S.bri*2.55;
+  for(let i=0;i<n;i++){const j=i*4;g[i]=(px[j]*.299+px[j+1]*.587+px[j+2]*.114-128)*k+128+b}
+  const lv=new Uint8Array(n);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=y*w+x,o=Math.min(255,Math.max(0,g[i])),q=Math.round(o/85);lv[i]=M[q];
+    if(S.dither){const e=o-q*85;
+      if(x+1<w)g[i+1]+=e*7/16;
+      if(y+1<h){if(x)g[i+w-1]+=e*3/16;g[i+w]+=e*5/16;if(x+1<w)g[i+w+1]+=e/16}}}
+  return{lv,w,h};
+}
+function clamp(it,iw,ih,w,h){
+  const mx=Math.abs(iw-w)/2,my=Math.abs(ih-h)/2;
+  it.ox=Math.max(-mx,Math.min(mx,it.ox));it.oy=Math.max(-my,Math.min(my,it.oy));
+}
+function encode({lv,w,h}){
+  const n=w*h/8,o=new Uint8Array(22+2*n),dv=new DataView(o.buffer);
+  o.set([88,84,72,0]);dv.setUint16(4,w,true);dv.setUint16(6,h,true);dv.setUint32(10,2*n,true);
+  let i=0;for(let c=0;c<w;c++){const x=w-1-c;for(let y=0;y<h;y++,i++){const v=lv[y*w+x],m=128>>(i&7);
+    if(v&2)o[22+(i>>3)]|=m;if(v&1)o[22+n+(i>>3)]|=m}}
+  return o;
+}
+function decode(r){
+  if(r.length<22||String.fromCharCode(r[0],r[1],r[2])!='XTH')throw 0;
+  const dv=new DataView(r.buffer,r.byteOffset),w=dv.getUint16(4,true),h=dv.getUint16(6,true),n=w*h/8;
+  if(r.length<22+2*n)throw 0;
+  const lv=new Uint8Array(w*h);let i=0;
+  for(let c=0;c<w;c++){const x=w-1-c;for(let y=0;y<h;y++,i++){const s=7-(i&7);
+    lv[y*w+x]=((r[22+(i>>3)]>>s&1)<<1)|(r[22+n+(i>>3)]>>s&1)}}
+  return{lv,w,h};
+}
+function show({lv,w,h}){
+  cv.width=w;cv.height=h;$('scr').style.aspectRatio=w+'/'+h;
+  const im=cx.createImageData(w,h),d=im.data;
+  for(let i=0;i<lv.length;i++){const g=G[lv[i]],j=i*4;d[j]=d[j+1]=d[j+2]=g;d[j+3]=255}
+  cx.putImageData(im,0,0);
+}
+function render(){
+  raf=0;
+  if(cur<0){const [w,h]=dims();cv.width=w;cv.height=h;cx.fillStyle='#f4f4f0';cx.fillRect(0,0,w,h);$('read').textContent='No picture yet';return}
+  const it=items[cur];let r;
+  try{r=it.raw?decode(it.raw):levels(it)}catch(e){st('That .xth file could not be read.');return}
+  show(r);
+  const kb=Math.round((22+r.w*r.h/4)/1024);
+  $('read').innerHTML='';
+  const parts=[[it.name,''],[r.w+' × '+r.h,''],['4 greys',''],[kb+' KB','']];
+  parts.forEach(([t],i)=>{const b=document.createElement(i?'span':'b');b.textContent=(i?' · ':'')+t;$('read').append(b)});
+  if(it.raw){const s=document.createElement('span');s.textContent=' · existing .xth, shown as is';$('read').append(s)}
+  if(it.sample){const s=document.createElement('span');s.textContent=' · sample picture';$('read').append(s)}
+}
+const go=()=>{if(!raf)raf=requestAnimationFrame(render)};
+
+function list(){
+  const q=$('q');q.textContent='';
+  items.forEach((it,i)=>{
+    const li=document.createElement('li');if(i==cur)li.className='cur';
+    const b=document.createElement('button');b.textContent=it.name+(it.raw?'.xth':'');b.title=b.textContent;b.onclick=()=>{cur=i;list();go()};
+    const x=document.createElement('button');x.className='x';x.textContent='×';x.setAttribute('aria-label','Remove '+it.name);
+    x.onclick=()=>{items.splice(i,1);if(cur>=items.length)cur=items.length-1;else if(i<cur)cur--;list();go()};
+    li.append(b,x);q.append(li);
+  });
+  $('sa').textContent=items.length>1?'Save all ('+items.length+')':'Save all';
+  $('s1').disabled=$('sa').disabled=cur<0;
+  const no=cur<0||!!items[cur]?.raw;
+  $('rot').disabled=$('zm').disabled=$('ctr').disabled=no;
+  zsync();
+}
+async function add(files){
+  let bad=[];
+  for(const f of files){
+    try{
+      if(/\.xth$/i.test(f.name)){const raw=new Uint8Array(await f.arrayBuffer());decode(raw);items.push({name:clean(f.name),raw})}
+      else items.push({name:clean(f.name),img:await createImageBitmap(f),rot:0,z:1,ox:0,oy:0});
+    }catch(e){bad.push(f.name)}
+  }
+  items=items.filter(i=>!i.sample);
+  cur=items.length?items.length-1:-1;list();go();
+  st(bad.length?'Could not read: '+bad.join(', ')+'. Try saving it as PNG or JPG first.':'');
+}
+
+// zip (stored, no compression)
+const T=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;T[n]=c>>>0}
+const crc=b=>{let c=~0;for(let i=0;i<b.length;i++)c=T[(c^b[i])&255]^(c>>>8);return(~c)>>>0};
+function zip(fs){
+  const en=new TextEncoder(),P=[],C=[];let off=0;
+  for(const f of fs){
+    const nm=en.encode(f.name),c=crc(f.data),L=f.data.length;
+    const h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x800,true);h.setUint16(12,0x21,true);
+    h.setUint32(14,c,true);h.setUint32(18,L,true);h.setUint32(22,L,true);h.setUint16(26,nm.length,true);
+    P.push(new Uint8Array(h.buffer),nm,f.data);
+    const d=new DataView(new ArrayBuffer(46));
+    d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);d.setUint16(8,0x800,true);d.setUint16(14,0x21,true);
+    d.setUint32(16,c,true);d.setUint32(20,L,true);d.setUint32(24,L,true);d.setUint16(28,nm.length,true);d.setUint32(42,off,true);
+    C.push(new Uint8Array(d.buffer),nm);off+=30+nm.length+L;
+  }
+  const cs=C.reduce((a,b)=>a+b.length,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,fs.length,true);e.setUint16(10,fs.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...P,...C,new Uint8Array(e.buffer)],{type:'application/zip'});
+}
+// Plain browser download, used when the page is not running inside claude.ai.
+function browserSave(fn,blob){
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fn;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+async function save(list){
+  if(!list.length)return;
+  const dl=await dlP;
+  const seen={},fs=list.map(it=>{let n=it.name;seen[n]=(seen[n]||0)+1;if(seen[n]>1)n+=' '+seen[n];
+    return{name:n+'.xth',data:it.raw||encode(levels(it))}});
+  const fn=list.length==1?list[0].name+' xth.zip':'xth images.zip';
+  const done='Saved '+fn+'. Unzip it and copy the .xth file'+(fs.length>1?'s':'')+' to your SD card.';
+  st('Preparing…');
+  if(!dl){browserSave(fn,zip(fs));st(done);if(cur>=0)render();return}
+  try{await dl.save({filename:fn,data:zip(fs)});st(done)}
+  catch(e){const c=e&&e.code;
+    st(c=='declined'?'Save cancelled.':c=='rate_limited'?'A save is already waiting. Try again in a moment.':c=='host_unavailable'?'This app can’t save files. Open the page in a browser or on a computer.':'Couldn’t save the file here.')}
+  if(cur>=0)render();
+}
+
+// sample picture so the tool opens mid-use
+{
+  const c=document.createElement('canvas');c.width=600;c.height=1000;const x=c.getContext('2d');
+  let gr=x.createLinearGradient(0,0,0,1000);gr.addColorStop(0,'#f6d7a7');gr.addColorStop(.55,'#e98a5a');gr.addColorStop(1,'#3b2d4f');
+  x.fillStyle=gr;x.fillRect(0,0,600,1000);
+  x.fillStyle='#fff4d6';x.beginPath();x.arc(300,430,120,0,7);x.fill();
+  const hill=(col,pts)=>{x.fillStyle=col;x.beginPath();x.moveTo(0,1000);pts.forEach(p=>x.lineTo(...p));x.lineTo(600,1000);x.fill()};
+  hill('#8a4f5e',[[0,560],[120,470],[230,540],[360,430],[480,520],[600,470]]);
+  hill('#4d3352',[[0,680],[150,600],[300,670],[450,580],[600,650]]);
+  hill('#1f1a2b',[[0,820],[200,760],[380,800],[600,740]]);
+  x.strokeStyle='#1f1a2b';x.lineWidth=3;
+  for(let i=0;i<5;i++){const bx=180+i*55,by=220+(i%2)*30;x.beginPath();x.moveTo(bx-14,by);x.quadraticCurveTo(bx-7,by-9,bx,by);x.quadraticCurveTo(bx+7,by-9,bx+14,by);x.stroke()}
+  items.push({name:'sample',img:c,rot:0,z:1,ox:0,oy:0,sample:true});cur=0;
+}
+
+// controls
+const sync=()=>{
+  $('pre').value=S.pre;$('cust').hidden=S.pre!='custom';$('cw').value=S.w;$('ch').value=S.h;
+  $('fc').setAttribute('aria-pressed',S.fit=='cover');$('ft').setAttribute('aria-pressed',S.fit!='cover');
+  $('bri').value=S.bri;$('con').value=S.con;$('bo').textContent=(S.bri>0?'+':'')+S.bri;$('co').textContent=(S.con>0?'+':'')+S.con;
+  $('dit').checked=S.dither;
+};
+const set=o=>{Object.assign(S,o);keep();sync();go()};
+$('pre').onchange=e=>set({pre:e.target.value});
+$('cw').onchange=e=>set({w:Math.max(8,Math.min(2000,Math.round(+e.target.value/8)*8||480))});
+$('ch').onchange=e=>set({h:Math.max(8,Math.min(2000,Math.round(+e.target.value/8)*8||800))});
+$('fc').onclick=()=>set({fit:'cover'});$('ft').onclick=()=>set({fit:'contain'});
+$('bri').oninput=e=>set({bri:+e.target.value});$('con').oninput=e=>set({con:+e.target.value});
+$('dit').onchange=e=>set({dither:e.target.checked});
+$('rst').onclick=()=>set({bri:0,con:0});
+$('rot').onclick=()=>{const it=items[cur];if(it&&!it.raw){it.rot=(it.rot+90)%360;go()}};
+function zsync(){const it=items[cur],z=it&&!it.raw?it.z:1;$('zm').value=Math.round(z*100);$('zo').textContent=Math.round(z*100)+'%'}
+const ed=()=>{const it=items[cur];return it&&!it.raw?it:null};
+function zoom(z,fx=0,fy=0){const it=ed();if(!it)return;z=Math.max(1,Math.min(4,z));const k=z/it.z;
+  it.ox=fx+(it.ox-fx)*k;it.oy=fy+(it.oy-fy)*k;it.z=z;zsync();go()}
+$('zm').oninput=e=>zoom(+e.target.value/100);
+$('ctr').onclick=()=>{const it=ed();if(it){it.ox=it.oy=0;it.z=1;zsync();go()}};
+const pts=new Map();let pd=0;
+const sc=()=>cv.width/cv.getBoundingClientRect().width;
+const rel=e=>{const b=cv.getBoundingClientRect(),k=sc();return[(e.clientX-b.left)*k-cv.width/2,(e.clientY-b.top)*k-cv.height/2]};
+cv.onpointerdown=e=>{if(!ed())return;cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);cv.classList.add('drag')};
+cv.onpointermove=e=>{const it=ed(),p=pts.get(e.pointerId);if(!it||!p)return;
+  if(pts.size==1){const k=sc();it.ox+=(e.clientX-p[0])*k;it.oy+=(e.clientY-p[1])*k;go()}
+  pts.set(e.pointerId,[e.clientX,e.clientY]);
+  if(pts.size==2){const [a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if(pd){const r=cv.getBoundingClientRect(),k=sc();zoom(it.z*d/pd,((a[0]+b[0])/2-r.left)*k-cv.width/2,((a[1]+b[1])/2-r.top)*k-cv.height/2)}pd=d}};
+const up=e=>{pts.delete(e.pointerId);pd=0;if(!pts.size)cv.classList.remove('drag')};
+cv.onpointerup=cv.onpointercancel=up;
+cv.addEventListener('wheel',e=>{const it=ed();if(!it)return;e.preventDefault();const [fx,fy]=rel(e);zoom(it.z*Math.exp(-e.deltaY/400),fx,fy)},{passive:false});
+$('s1').onclick=()=>save(cur>=0?[items[cur]]:[]);
+$('sa').onclick=()=>save(items);
+const drop=$('drop'),fi=$('file');
+drop.onclick=()=>fi.click();
+drop.onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();fi.click()}};
+fi.onchange=()=>{add([...fi.files]);fi.value=''};
+addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('on')});
+addEventListener('dragleave',e=>{if(!e.relatedTarget)drop.classList.remove('on')});
+addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('on');if(e.dataTransfer.files.length)add([...e.dataTransfer.files])});
+addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])];if(f.length)add(f)});
+sync();list();render();
+}
+</script>
+</body>
+</html>

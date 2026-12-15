@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+  :root { --bg: #0c0d10; --card: #15171b; --line: #262930; --ink: #ecedef; --mut: #8b9099; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 Geist, system-ui, sans-serif; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 72px 24px; }
+  .eyebrow { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; letter-spacing: .3em; text-transform: uppercase; color: var(--mut); }
+  h1 { font-size: clamp(36px, 6vw, 56px); font-weight: 600; letter-spacing: -.02em; margin: 12px 0 40px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  a.card { display: block; text-decoration: none; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; transition: border-color .15s, transform .15s; }
+  a.card:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .tag { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+  .card h2 { font-size: 22px; font-weight: 600; margin: 8px 0 6px; }
+  .card p { margin: 0; color: var(--mut); font-size: 15px; }
+  .go { margin-top: 18px; font-size: 14px; color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">Playground</div>
+  <h1>Tools &amp; experiments</h1>
+  <div class="grid">
+    <a class="card" href="fourier-visualizer/index.html" style="--accent:#6fe3c1">
+      <div class="tag">Audio</div>
+      <h2>Fourier rebuild</h2>
+      <p>Split a song into 2,048 sine tones per slice, choose how many to keep, and watch and hear it rebuilt.</p>
+      <div class="go">Open →</div>
+    </a>
+    <a class="card" href="png-to-xth/index.html" style="--accent:#ff4f00">
+      <div class="tag">Image</div>
+      <h2>PNG to XTH</h2>
+      <p>Turn pictures into Xteink .xth 4-grey e-ink images, with crop, zoom, contrast and dithering.</p>
+      <div class="go">Open →</div>
+    </a>
+  </div>
+</div>
+</body>
+</html>
