@@ -17,11 +17,19 @@
   <header>
     <h1>HK Disaster Sim</h1>
   </header>
-  <div class="modes" role="group" aria-label="Disaster">
+  <button id="god" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2.500 5 13.500h6l-1 8 8-11h-6z"/></svg><span>God mode</span><i></i></button>
+  <div class="modes" id="usual" role="group" aria-label="Disaster">
     <button data-mode="flood"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3.5 4.2 5.5 7 5.5 9.700a5.5 5.5 0 0 1-11 0C6.5 10 8.5 7.2 12 3z"/><path d="M4 21c2-1.3 3.3-1.3 5.3 0s3.3 1.3 5.3 0 3.3-1.3 5.3 0"/></svg>Flood</button>
     <button data-mode="wave"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19C5 9 10 5 16 6c3.5.6 5 3.5 3.5 5.5-1.2 1.6-3.8 1.2-4-.7-3 .7-4.3 4.7-1.5 8.2"/><path d="M2.5 19h19"/></svg>Tsunami</button>
     <button data-mode="blast"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l2 5.2 5-2.2-2.2 5 5.2 2-5.2 2 2.2 5-5-2.2-2 5.2-2-5.2-5 2.2 2.2-5-5.2-2 5.2-2-2.2-5 5 2.200z"/></svg>Explosion</button>
     <button data-mode="quake"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3.500l2-5 3 11 3-14 3 11 1.5-3H22"/></svg>Earthquake</button>
+  </div>
+  <div class="modes" id="powers" role="group" aria-label="Power" hidden>
+    <button data-mode="bubble"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="7.500"/><path d="M8 8.500a4.500 4.500 0 0 1 3.500-2.700M4 21.500c2-1.200 3.300-1.200 5.300 0s3.300 1.200 5.300 0 3.300-1.200 5.300 0"/></svg>Bubble</button>
+    <button data-mode="nuke"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.500c-3-2.500-4-5.500-4-9 0-2.500 1-4.500 2-6h4c1 1.500 2 3.500 2 6 0 3.500-1 6.500-4 9zM10 6.500 8 2.500h8l-2 4M8.300 11h7.400"/></svg>Nuke</button>
+    <button data-mode="meteor"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.500" cy="15.500" r="5.500"/><path d="M12 9.500 20.500 2M15.500 13 21 8.500M7 14.500h.01M10 17.500h.01"/></svg>Meteor</button>
+    <button data-mode="twister"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18M5 8h14M8 12h9M10 16h5M12 20h2"/></svg>Tornado</button>
+    <button data-mode="laser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13M8.500 15a3.500 3.500 0 0 0 7 0M4 21.500h16M5 15.500l2 1M19 15.500l-2 1M9.500 2h5"/></svg>Laser</button>
   </div>
 
   <div class="card">
@@ -42,8 +50,8 @@
   </div>
   <div data-for="wave">
     <label class="hero" for="wave"><span>Wave height at the line</span><output id="o-wave"></output><em id="w-wave"></em></label>
-    <input id="wave" class="big" type="range" min="1" max="30" step="1" value="10">
-    <p class="hint">The orange line is where it starts. Click two places in the sea to draw your own; the wave then heads for this area. There is no shaking.</p>
+    <input id="wave" class="big" type="range" min="0" max="3" step="0.01" value="1">
+    <p class="hint">The line is where it starts, and the wall of water shows how high it will be. Click two places in the sea to draw your own; the wave then heads for this area. There is no shaking.</p>
     <p class="hint now" id="line" role="status"></p>
   </div>
   <div data-for="blast">
@@ -58,6 +66,35 @@
     <label class="row" for="exag">Exaggerate sway<output id="o-exag"></output></label><input id="exag" type="range" min="1" max="30" step="1" value="12">
     <p class="hint">Click the map to move the epicentre. Sway is drawn larger than it is; damage uses the real value.</p>
     <p class="hint now" id="sets-off" role="status"></p>
+  </div>
+  <div data-for="bubble">
+    <label class="hero" for="ball"><span>Width of the bubble</span><output id="o-ball"></output><em id="w-ball"></em></label>
+    <input id="ball" class="big" type="range" min="60" max="500" step="10" value="240">
+    <p class="hint">A ball of water hangs over the city, then drops. Click the map to choose where.</p>
+  </div>
+  <div data-for="nuke">
+    <div class="pair" role="group" aria-label="Where it goes off"><button data-burst="ground">On the ground</button><button data-burst="air">In the air</button></div>
+    <label class="hero" for="yield"><span>Yield</span><output id="o-yield"></output><em id="w-yield"></em></label>
+    <input id="yield" class="big" type="range" min="3" max="6" step="0.02" value="4.18">
+    <p class="hint" data-burst-hint="ground">Digs a deep crater. Click the map to choose where it falls.</p>
+    <p class="hint" data-burst-hint="air">No crater, but it wrecks a wider area. Click the map to choose where it falls.</p>
+  </div>
+  <div data-for="meteor">
+    <label class="hero" for="rock"><span>Width of the rock</span><output id="o-rock"></output><em id="w-rock"></em></label>
+    <input id="rock" class="big" type="range" min="1" max="2" step="0.01" value="1.6">
+    <p class="hint">Click the map to choose where it hits. In open sea it sets off a tsunami.</p>
+  </div>
+  <div data-for="twister">
+    <label class="hero" for="ef"><span>Strength</span><output id="o-ef"></output><em id="w-ef"></em></label>
+    <input id="ef" class="big" type="range" min="1" max="5" step="1" value="4">
+    <p class="hint">Click where it starts, then where it goes.</p>
+    <p class="hint now" data-path role="status"></p>
+  </div>
+  <div data-for="laser">
+    <label class="hero" for="beam"><span>Width of the cut</span><output id="o-beam"></output><em id="w-beam"></em></label>
+    <input id="beam" class="big" type="range" min="20" max="120" step="2" value="50">
+    <p class="hint">Click where the cut starts, then where it ends.</p>
+    <p class="hint now" data-path role="status"></p>
   </div>
   </div>
 
@@ -86,7 +123,7 @@
   <div class="track"><span id="now">0:00</span><input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position"><span id="total">0:00</span></div>
 </section>
 
-<div id="offer" hidden>For rain here, the detailed area has to move, which clears the damage. <button class="primary">Move it here</button></div>
+<div id="offer" hidden>For this, the detailed area has to move, which clears the damage. <button class="primary">Move it here</button></div>
 
 <footer>Map data © the Government of the Hong Kong SAR (Lands Department, Transport Department), via DATA.GOV.HK and the CSDI Portal; processed for this app. <span id="fps"></span></footer>
 

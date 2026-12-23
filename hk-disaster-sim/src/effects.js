@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { fireballRadius } from "./sim/blast.js";
 
 const MAX = 5000;
+export const FIRES = 8; // explosions drawn at the same time
 
 // Draws the blocks that the physics worker moves. They are not boxes: every corner is moved by an amount that depends only
 // on its place in the building, so that neighbours fit together along jagged cracks and the building starts out whole.
@@ -150,13 +151,12 @@ export class Effects {
     }));
     this.dust.frustumCulled = false; this.dust.renderOrder = 3;
     // fireball
-    this.funi = { uAge: { value: 0 } };
     const BOIL = `uniform float uAge; float hv(vec3 p){ p=fract(p*.3183+.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
       float vn(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
         return mix(mix(mix(hv(i),hv(i+vec3(1,0,0)),f.x),mix(hv(i+vec3(0,1,0)),hv(i+vec3(1,1,0)),f.x),f.y),mix(mix(hv(i+vec3(0,0,1)),hv(i+vec3(1,0,1)),f.x),mix(hv(i+vec3(0,1,1)),hv(i+vec3(1,1,1)),f.x),f.y),f.z); }
       float boil(vec3 p){ vec3 q=p*2.6+vec3(3.7,-uAge*1.3,1.9); float n=vn(q)*.5; q=q*2.1+n; n+=vn(q)*.27; q=q*2.2+n; n+=vn(q)*.15; return n+.04; }`;
-    this.ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 28), new THREE.ShaderMaterial({
-      uniforms: this.funi, transparent: true, depthWrite: false,
+    const ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 28), new THREE.ShaderMaterial({
+      uniforms: { uAge: { value: 0 } }, transparent: true, depthWrite: false,
       vertexShader: `${BOIL} varying vec3 vN,vV,vP;
         void main(){ vP=position; float k=boil(position); vec3 p=position*(.72+.62*k); vec4 m=modelViewMatrix*vec4(p,1.);
           vN=normalize(normalMatrix*normal); vV=normalize(-m.xyz); gl_Position=projectionMatrix*m; }`,
@@ -170,29 +170,36 @@ export class Effects {
           #include <colorspace_fragment>
         }`,
     }));
-    this.ball.visible = false; this.ball.renderOrder = 4;
+    ball.visible = false; ball.renderOrder = 4;
     // shock front
-    this.suni = { uA: { value: 0 } };
-    this.dome = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 24, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.ShaderMaterial({
-      uniforms: this.suni, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      vertexShader: `varying vec3 vN,vV; void main(){ vec4 m=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=normalize(-m.xyz); gl_Position=projectionMatrix*m; }`,
-      fragmentShader: `uniform float uA; varying vec3 vN,vV; void main(){ float f=1.-abs(dot(vN,vV)); gl_FragColor=vec4(vec3(.93,.96,1.),uA*(pow(f,3.)*.75+.03)); }`,
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), new THREE.ShaderMaterial({
+      uniforms: { uA: { value: 0 }, uLow: { value: 0 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      vertexShader: `varying vec3 vN,vV; varying float vY; void main(){ vY=(modelMatrix*vec4(position,1.)).y; vec4 m=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=normalize(-m.xyz); gl_Position=projectionMatrix*m; }`,
+      fragmentShader: `uniform float uA,uLow; varying vec3 vN,vV; varying float vY; void main(){ if(vY<uLow) discard; float f=1.-abs(dot(vN,vV)); gl_FragColor=vec4(vec3(.93,.96,1.),uA*(pow(f,3.)*.75+.03)); }`,
     }));
-    this.dome.visible = false; this.dome.renderOrder = 2;
-    this.light = new THREE.PointLight(0xffa050, 0, 0, 1.2);
+    dome.visible = false; dome.renderOrder = 2;
+    this.lights = [0, 1].map(() => new THREE.PointLight(0xffa050, 0, 0, 1.2));
     this.shards = new Shards(scene);
-    this.flash = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
       uniforms: { uA: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       vertexShader: "varying vec3 vN,vV; void main(){ vec4 m=modelViewMatrix*vec4(position,1.); vN=normalize(normalMatrix*normal); vV=normalize(-m.xyz); gl_Position=projectionMatrix*m; }",
       fragmentShader: "uniform float uA; varying vec3 vN,vV; void main(){ gl_FragColor=vec4(vec3(1.,.86,.62)*uA*pow(max(dot(vN,vV),0.),2.5),1.); }",
     }));
-    this.flash.visible = false; this.flash.renderOrder = 5;
-    scene.add(this.dust, this.ball, this.dome, this.light, this.flash);
+    flash.visible = false; flash.renderOrder = 5;
+    const twin = (m) => { const o = m.clone(); o.material = m.material.clone(); return o; }; // same shape, its own state
+    this.sets = Array.from({ length: FIRES }, (_, k) => (k ? { ball: twin(ball), dome: twin(dome), flash: twin(flash) } : { ball, dome, flash }));
+    scene.add(this.dust, ...this.lights, ...this.sets.flatMap((s) => [s.ball, s.dome, s.flash]));
     this.reset();
   }
 
   puff(x, y, z, vx, vy, vz, size, life, shade = 0.62, heat = 0, growth = 1.6) {
-    const i = this.i; this.i = (i + 1) % MAX;
+    let i = this.i;
+    for (let k = 0, worst = -1; k < 8; k++) { // take a free place, or that of the most faded puff nearby
+      const q = (this.i + k) % MAX, l = this.meta[q * 4 + 1], u = l > 0 ? this.meta[q * 4] / l : 2;
+      if (u > worst) { worst = u; i = q; }
+      if (u >= 2) break;
+    }
+    this.i = (i + 1) % MAX;
     this.pos.set([x, y, z], i * 3); this.vel.set([vx, vy, vz], i * 3);
     this.meta.set([0, life, size, growth], i * 4); this.look.set([size, 0.01, shade, heat], i * 4);
     this.live = Math.max(this.live, life);
@@ -207,28 +214,63 @@ export class Effects {
     }
   }
 
-  explode(x, y, z, tonnes, groundAt) {
-    const R = (this.R = fireballRadius(tonnes));
-    this.o = [x, y, z]; this.age = 0; this.dome.position.set(x, y, z); this.ball.visible = this.dome.visible = true; this.groundAt = groundAt;
-    this.slow = Math.max(1, Math.pow(R / 18, 0.6)); // big fireballs evolve more slowly
+  explode(x, y, z, tonnes, groundAt, up = 0, column = true) { // column: of smoke; false when a mushroom cloud follows
+    const R = fireballRadius(tonnes), slow = Math.max(1, Math.pow(R / 18, 0.6)); // big fireballs evolve more slowly
+    const fire = { id: (this.id = (this.id ?? 0) + 1), x, y, z, R, slow, age: 0, r: 1, s: 0, up, over: false }; // r, s: the shock front; over: it has passed
+    this.fires.push(fire);
     const n = Math.min(850, 150 + R * 3) | 0;
     for (let k = 0; k < n; k++) {
-      const a = Math.random() * 6.283, up = Math.random(), stem = Math.random() < 0.6;
-      if (stem) this.puff(x + Math.cos(a) * R * 0.3 * Math.random(), y + R * up, z + Math.sin(a) * R * 0.3 * Math.random(),
-        Math.cos(a) * R * 0.22 * up, (R * (0.25 + 1.1 * up)) / this.slow, Math.sin(a) * R * 0.22 * up, R * (0.24 + 0.3 * Math.random()), (12 + 16 * Math.random()) * this.slow, 0.07 + 0.2 * Math.random() ** 1.5, 0.3 + Math.random() * 0.9, 1.5 + up);
-      else { const v = R * (0.5 + 0.9 * Math.random()); // skirt of dust along the ground
+      const a = Math.random() * 6.283, f = Math.random(), stem = Math.random() < 0.6;
+      if (stem) { if (column) this.puff(x + Math.cos(a) * R * 0.3 * Math.random(), y + R * f, z + Math.sin(a) * R * 0.3 * Math.random(),
+        Math.cos(a) * R * 0.22 * f, (R * (0.25 + 1.1 * f)) / slow, Math.sin(a) * R * 0.22 * f, R * (0.24 + 0.3 * Math.random()), (12 + 16 * Math.random()) * slow, 0.07 + 0.2 * Math.random() ** 1.5, 0.3 + Math.random() * 0.9, 1.5 + f); }
+      else if (!up) { const v = R * (0.5 + 0.9 * Math.random()); // skirt of dust along the ground
         this.puff(x + Math.cos(a) * R * 0.6, y + R * 0.1, z + Math.sin(a) * R * 0.6, Math.cos(a) * v, R * 0.05, Math.sin(a) * v, R * 0.3, 4 + 6 * Math.random(), 0.5 + 0.12 * Math.random(), 0, 2); }
     }
-    for (let k = 0, m = Math.min(1500, 400 + R * 9); k < m; k++) { // earth and rubble thrown up in an arc
+    if (!up) for (let k = 0, m = Math.min(1500, 400 + R * 9); k < m; k++) { // earth and rubble thrown up in an arc
       const a = Math.random() * 6.283, e = 0.25 + Math.random() * 1.15, v = (16 + 4.5 * Math.sqrt(R)) * (0.35 + Math.random()), c = Math.cos(e) * v;
       this.shards.add(x + Math.cos(a) * R * 0.3 * Math.random(), y + 1, z + Math.sin(a) * R * 0.3 * Math.random(), Math.cos(a) * c, Math.sin(e) * v, Math.sin(a) * c,
-        0.5 + Math.random() ** 3 * (2.5 + R * 0.03), this.groundAt(x + Math.cos(a) * c * 3, z + Math.sin(a) * c * 3) ?? y, 0.16 + 0.2 * Math.random(), Math.random() * 0.12);
+        0.5 + Math.random() ** 3 * (2.5 + R * 0.03), groundAt(x + Math.cos(a) * c * 3, z + Math.sin(a) * c * 3) ?? y, 0.16 + 0.2 * Math.random(), Math.random() * 0.12);
     }
     for (let k = 0; k < 26; k++) { // streaks of burning pieces that trail smoke
-      const a = Math.random() * 6.283, e = 0.4 + Math.random() * 0.9, v = R * (1.1 + 0.9 * Math.random()) / this.slow;
+      const a = Math.random() * 6.283, e = 0.4 + Math.random() * 0.9, v = R * (1.1 + 0.9 * Math.random()) / slow;
       for (let j = 0; j < 7; j++) this.puff(x, y + R * 0.2, z, Math.cos(a) * Math.cos(e) * v * (1 + j * 0.16), Math.sin(e) * v * (1 + j * 0.16), Math.sin(a) * Math.cos(e) * v * (1 + j * 0.16),
-        R * (0.17 - j * 0.017), (2.5 + 2 * Math.random()) * this.slow, 0.2 + 0.15 * Math.random(), 1.1 - j * 0.05, 1);
+        R * (0.17 - j * 0.017), (2.5 + 2 * Math.random()) * slow, 0.2 + 0.15 * Math.random(), 1.1 - j * 0.05, 1);
     }
+    return fire;
+  }
+
+  // The cloud of a nuclear explosion: a rolling ring as cap on a stem. Its puffs do not drift but are put in place each frame
+  mushroom(x, y, z, R, ground) {
+    const c = { x, y, z, R, ground, slow: Math.min(8, Math.max(1, Math.pow(R / 18, 0.6))), age: 0, puffs: [] };
+    this.clouds.push(c);
+    for (let k = 0; k < 560; k++) {
+      const cap = k < 360, life = c.slow * (8 + Math.random() * 2), f = Math.random(), q = Math.sqrt(Math.random());
+      this.puff(x, y, z, 0, 0, 0, R * (cap ? 0.3 + 0.26 * Math.random() : 0.2 + 0.14 * Math.random()), life, cap ? 0.42 + 0.3 * Math.random() : 0.34 + 0.2 * Math.random(), 0, cap ? 0.7 : 0.5);
+      const i = (this.i + MAX - 1) % MAX;
+      c.puffs.push({ i, life: this.meta[i * 4 + 1], cap, a: Math.random() * 6.283, b: Math.random() * 6.283, q, f });
+    }
+  }
+  grow(dt) {
+    const { pos, look, meta } = this;
+    for (const c of this.clouds) {
+      c.age += dt;
+      const { R } = c, u = c.age / c.slow, H = c.y + R * (0.8 + 2.7 * (1 - Math.exp(-u / 2.6))), W = R * (0.35 + 0.75 * (1 - Math.exp(-u / 3))), m = R * (0.4 + 0.28 * (1 - Math.exp(-u / 3))), roll = 2.6 * (1 - Math.exp(-u / 1.8)) + u * 0.12, hot = 1.2 * Math.exp(-u / 1.5);
+      for (const p of c.puffs) {
+        const o = p.i * 3, l = p.i * 4;
+        if (meta[l + 1] !== p.life) continue; // its place was needed for another
+        if (p.cap) { // in at the bottom, up through the middle, out over the top
+          const b = p.b - roll, d = W + m * p.q * Math.cos(b), a = p.a;
+          pos[o] = c.x + Math.cos(a) * d; pos[o + 1] = H + m * 0.8 * p.q * Math.sin(b) + (d < W ? (1 - d / W) * m * 0.35 : 0); pos[o + 2] = c.z + Math.sin(a) * d;
+          look[l + 3] = hot * (0.45 + 0.55 * Math.max(0, -Math.sin(b))) * (1.3 - p.q * 0.6);
+        } else {
+          const f = p.f, d = R * p.q * (0.17 + 0.5 * Math.exp(-f * 9) * Math.min(1, u) + 0.16 * f ** 4), a = p.a + u * 0.25;
+          pos[o] = c.x + Math.cos(a) * d; pos[o + 1] = c.ground + (H - c.ground) * f; pos[o + 2] = c.z + Math.sin(a) * d;
+          look[l + 3] = hot * f * 0.8;
+        }
+      }
+    }
+    if (this.clouds.length) this.dust.geometry.attributes.position.needsUpdate = this.dust.geometry.attributes.look.needsUpdate = true;
+    this.clouds = this.clouds.filter((c) => c.age < c.slow * 10);
   }
 
   // The side of a building that faces the blast bursts: box = x, z, base, height, width, depth, angle
@@ -253,8 +295,6 @@ export class Effects {
     }
   }
 
-  shock(r, strength) { this.dome.scale.setScalar(Math.max(1, r)); this.suni.uA.value = strength; this.dome.visible = strength > 0.01; }
-
   update(dt) {
     this.shards.update(dt); this.spent = Math.max(0, this.spent - 2500 * dt);
     if (this.live > 0) {
@@ -272,26 +312,30 @@ export class Effects {
       }
       this.dust.geometry.attributes.position.needsUpdate = this.dust.geometry.attributes.look.needsUpdate = true;
     }
-    if (this.age >= 0) {
-      this.age += dt;
-      if (this.age / this.slow > 1.4) this.age = -1;
-      this.pose(this);
-    }
+    this.grow(dt);
+    for (const f of this.fires) f.age += dt;
+    this.fires = this.fires.filter((f) => !f.over || f.age < f.slow * 1.4);
   }
-  // The fireball at a moment (age below 0: there is none)
-  pose({ age, slow, R, o }) {
-    if (age < 0) this.ball.visible = this.flash.visible = false, this.light.intensity = 0;
-    else {
-      const u = age / slow, [x, y, z] = o;
-      this.funi.uAge.value = u;
-      this.ball.position.set(x, y + R * (0.35 + 0.55 * u), z);
-      this.ball.scale.setScalar(R * (1 - Math.exp(-u * 14)) * (1 + 0.15 * u));
-      this.ball.visible = u < 1.4;
-      this.light.position.set(x, y + R * 1.5, z);
-      this.light.intensity = u < 1.4 ? 26 * Math.pow(R, 1.25) * Math.exp(-u * 3.2) : 0;
-      this.flash.position.copy(this.ball.position); this.flash.scale.setScalar(R * 3.6);
-      this.flash.material.uniforms.uA.value = 1.1 * Math.exp(-u * 11); this.flash.visible = u < 0.5;
-    }
+  // The explosions of a moment: fireball, flash and shock front of each; the newest ones when there are too many
+  draw(list, more = []) { // more: other lights
+    const glow = [...more];
+    this.sets.forEach(({ ball, dome, flash }, k) => {
+      const f = list[list.length - 1 - k];
+      ball.visible = dome.visible = flash.visible = false;
+      if (!f) return;
+      const { x, y, z, R } = f, u = f.age / f.slow;
+      dome.position.set(x, y, z); dome.scale.setScalar(Math.max(1, f.r)); dome.material.uniforms.uA.value = f.s; dome.material.uniforms.uLow.value = f.up ? 1.5 : y; dome.visible = f.s > 0.01;
+      if (u >= 1.4) return;
+      ball.material.uniforms.uAge.value = u;
+      ball.position.set(x, y + R * (0.35 + 0.55 * u), z);
+      ball.scale.setScalar(R * (1 - Math.exp(-u * 14)) * (1 + 0.15 * u));
+      ball.visible = true;
+      flash.position.copy(ball.position); flash.scale.setScalar(R * 3.6);
+      flash.material.uniforms.uA.value = 1.1 * Math.exp(-u * 11); flash.visible = u < 0.5;
+      glow.push([26 * Math.pow(R, 1.25) * Math.exp(-u * 3.2), x, y + R * 1.5, z]);
+    });
+    glow.sort((a, b) => b[0] - a[0]); // the brightest ones light up the city
+    this.lights.forEach((l, k) => { const g = glow[k]; l.intensity = g ? g[0] : 0; if (g) l.position.set(g[1], g[2], g[3]); });
   }
 
   // Smoke for the recording: x, y, z, size, alpha, shade, heat of each puff
@@ -306,12 +350,12 @@ export class Effects {
     else for (let i = 0; i < MAX; i++) { for (let k = 0; k < 3; k++) p[i * 3 + k] = o[i * 7 + k]; for (let k = 0; k < 4; k++) l[i * 4 + k] = o[i * 7 + 3 + k]; }
     g.position.array = p; g.look.array = l; g.position.needsUpdate = g.look.needsUpdate = true;
   }
-  showLive() { const g = this.dust.geometry.attributes; g.position.array = this.pos; g.look.array = this.look; g.position.needsUpdate = g.look.needsUpdate = true; this.pose(this); }
+  showLive() { const g = this.dust.geometry.attributes; g.position.array = this.pos; g.look.array = this.look; g.position.needsUpdate = g.look.needsUpdate = true; }
 
   reset() {
-    this.meta.fill(0); this.look.fill(0); this.live = 0; this.age = -1;
+    this.meta.fill(0); this.look.fill(0); this.live = 0; this.fires = []; this.clouds = [];
     this.dust.geometry.attributes.position.array = this.pos; this.dust.geometry.attributes.look.array = this.look;
     this.dust.geometry.attributes.look.needsUpdate = true;
-    this.ball.visible = this.dome.visible = false; this.flash.visible = false; this.light.intensity = 0; this.spent = 0; this.shards.reset();
+    this.draw([]); this.spent = 0; this.shards.reset();
   }
 }

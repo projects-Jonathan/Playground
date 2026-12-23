@@ -80,7 +80,24 @@ export class Rubble {
     }
   }
 
+  // A tornado { x, z, r, v } carries blocks round and up, also ones that had come to rest
+  blow({ x, z, r, v }) {
+    let woken = 0;
+    for (const c of this.chunks) {
+      const p = c.body.translation(), dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz) || 1;
+      if (d > r * 2.2) continue;
+      if (c.locked) {
+        if (d > r || woken > 12 || this.awake > 900 || Math.random() > 0.04) continue;
+        c.body.setBodyType(this.R.RigidBodyType.Dynamic, true); c.locked = false; c.age = 0; woken++;
+      }
+      const s = v * Math.min(d / r, r / d), l = c.body.linvel(), k = 0.05, u = p.y - this.windBase < 380 ? s * 0.42 : -4, o = d > r * 0.5 ? -0.3 * s : 0.1 * s;
+      c.body.setLinvel({ x: l.x + ((-dz / d) * s + (dx / d) * o - l.x) * k, y: l.y + (u - l.y) * k * 1.6, z: l.z + ((dx / d) * s + (dz / d) * o - l.z) * k }, true);
+      c.still = 0;
+    }
+  }
+
   step() {
+    if (this.wind) this.blow(this.wind);
     this.world.step(this.events);
     const breaking = new Set();
     this.events.drainContactForceEvents((e) => {

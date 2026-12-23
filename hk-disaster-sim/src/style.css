@@ -1,5 +1,6 @@
 :root{color-scheme:dark;--bg:rgba(17,20,24,.93);--line:#2f353b;--ink:#f1f3f4;--dim:#a3abb2;--card:#1d2227;--hot:#ff7a33}
 [data-now=flood]{--hot:#4fa9ff}[data-now=wave]{--hot:#2fcfc0}[data-now=quake]{--hot:#f4bd3a}
+[data-now=bubble]{--hot:#49c8f5}[data-now=nuke]{--hot:#ffd23f}[data-now=meteor]{--hot:#ff6a3d}[data-now=twister]{--hot:#b9c4cf}[data-now=laser]{--hot:#ff5470}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#aeb9c1;color:var(--ink);font:14px/1.4 "Segoe UI",system-ui,sans-serif}
 #view{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
@@ -15,7 +16,12 @@ button.primary{background:var(--hot);color:#0d1114;font-weight:600}button.primar
 .round{display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border-radius:50%}.round svg{width:18px;height:18px}
 #grab{display:none}
 h1{margin:4px 0;font-size:15px;font-weight:600;text-align:center}h2{margin:0 0 6px;font-size:18px}
+#god{display:flex;align-items:center;gap:9px;width:100%;margin-top:10px;padding:8px 12px;border-radius:14px;background:var(--card);color:var(--dim);font-size:13px;font-weight:600}#god svg{width:18px;height:18px}
+#god i{margin-left:auto;width:36px;height:20px;border-radius:10px;background:#3a4249;transition:background .15s}#god i::before{content:"";display:block;width:16px;height:16px;margin:2px;border-radius:50%;background:#fff;transition:transform .15s}
+.god #god{background:linear-gradient(100deg,#5b2bd6,#b0329a 60%,#ff7a45);color:#fff}.god #god i{background:rgba(255,255,255,.32)}.god #god i::before{transform:translateX(16px)}
+.god #panel{border-color:#6a45b8;box-shadow:0 0 0 1px rgba(150,90,255,.35),0 12px 46px rgba(110,50,220,.38)}
 .modes{display:grid;grid-template-columns:1fr 1fr 1fr 1.12fr;gap:3px;margin:12px 0}
+#powers{grid-template-columns:repeat(5,1fr)}
 .modes button{display:grid;justify-items:center;gap:5px;padding:11px 0 9px;border-radius:14px;background:none;color:var(--dim);font-size:11px}
 .modes button:hover{background:#22272c;color:var(--ink)}
 .modes [aria-pressed=true],.modes [aria-pressed=true]:hover{background:var(--hot);color:#0d1114;font-weight:600}
@@ -66,12 +72,12 @@ footer{position:fixed;left:14px;bottom:8px;max-width:calc(100vw - 28px);padding:
   #panel{left:0;right:0;top:auto;bottom:var(--foot,40px);width:auto;max-height:62vh;max-height:62dvh;padding:0 14px 10px;border-width:1px 0 0;border-radius:20px 20px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.3)}
   #grab{display:block;position:sticky;top:0;z-index:1;width:calc(100% + 28px);height:26px;padding:0;margin:0 -14px;background:#111418;border-radius:20px 20px 0 0}#grab::before{content:"";display:block;width:40px;height:4px;margin:auto;border-radius:2px;background:#59636b}
   #panel header{display:none}
-  .modes{margin:0 0 10px}.modes button{padding:8px 0 7px;gap:3px}.card{padding:12px 14px}.pair{margin-bottom:10px}.pair button{padding:8px 0}
+  #god{margin:0 0 8px}.modes{margin:0 0 10px}.modes button{padding:8px 0 7px;gap:3px}.card{padding:12px 14px}.pair{margin-bottom:10px}.pair button{padding:8px 0}
   .hero output{font-size:34px}.hero em{font-size:14px}.chips{margin-top:12px}.chips button{padding:8px 7px;font-size:13px}.hint{margin-top:10px}
   input[type=range]{height:20px;margin-top:6px}input[type=range]::-webkit-slider-thumb{width:10px;height:28px;border-radius:5px}input[type=range]::-moz-range-thumb{width:10px;height:28px;border-radius:5px}
   input.big{height:30px}input.big::-webkit-slider-thumb{height:40px}input.big::-moz-range-thumb{height:40px}
   .go{position:sticky;bottom:0;margin-top:10px}
-  .folded #panel :is(.modes,.card,.foot,#drain){display:none}.folded #panel .go{margin-top:0}.folded #panel{overflow:hidden}
+  .folded #panel :is(#god,.modes,.card,.foot,#drain){display:none}.folded #panel .go{margin-top:0}.folded #panel{overflow:hidden}
   #stats{top:calc(8px + env(safe-area-inset-top));left:10px;right:10px;width:auto;padding:8px 12px;border-radius:14px;font-size:12px;cursor:pointer}
   #where{min-height:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
   #damage{display:flex;justify-content:space-between;margin:4px 0 0}#damage li{gap:4px}#damage li span{display:none}#damage i{width:9px;height:9px}

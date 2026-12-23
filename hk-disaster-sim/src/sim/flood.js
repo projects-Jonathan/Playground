@@ -31,6 +31,20 @@ export class Flood {
     if (this.t > 0) { this.running = true; this.most = this.calm = 0; }
   }
 
+  // A mass of water of so many m3 comes down on a circle, highest in the middle. Buildings under it are crushed: they no longer hold it back
+  pour(x, y, r, volume) {
+    const { h, sea, wall, nx, ny, cell } = this, at = [], c0 = Math.max(0, Math.floor((x - r) / cell)), c1 = Math.min(nx - 1, Math.floor((x + r) / cell));
+    let all = 0;
+    for (let j = Math.max(0, Math.floor((y - r) / cell)); j <= Math.min(ny - 1, Math.floor((y + r) / cell)); j++) for (let c = c0; c <= c1; c++) {
+      const q = r * r - ((c + 0.5) * cell - x) ** 2 - ((j + 0.5) * cell - y) ** 2, i = j * nx + c;
+      if (q <= 0) continue;
+      wall[i] = 0; all += Math.sqrt(q);
+      if (!sea[i]) at.push(i, Math.sqrt(q));
+    }
+    for (let k = 0; k < at.length; k += 2) h[at[k]] += (volume * at[k + 1]) / all / (cell * cell);
+    this.running = true; this.waiting = false; this.most = this.calm = 0;
+  }
+
   reset() {
     this.z.set(this.z0); this.wall.set(this.wall0);
     this.wave = null; this.waiting = false; this.busy = 0; this.most = 0; this.calm = 0;

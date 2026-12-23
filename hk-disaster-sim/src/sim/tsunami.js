@@ -97,14 +97,16 @@ export class Tsunami extends Flood {
   add(s) {
     const { nx, ny, cell, z, h, water } = this, up = new Float32Array(nx * ny);
     let nX = 0, nY = 0;
+    // over 30 m the wave gets longer behind its front, or it would sink away long before it reaches the city
+    const long = Math.max(1, s.height / 30) ** 0.55;
     if (s.line) {
       const [x0, y0, x1, y1] = s.line, l = Math.hypot(x1 - x0, y1 - y0) || 1, ax = (x1 - x0) / l, ay = (y1 - y0) / l;
       nX = -ay; nY = ax;
       if ((s.toward[0] - (x0 + x1) / 2) * nX + (s.toward[1] - (y0 + y1) / 2) * nY < 0) { nX = -nX; nY = -nY; }
       for (let i = 0; i < up.length; i++) if (water[i]) {
         const x = (i % nx + 0.5) * cell - x0, y = (((i / nx) | 0) + 0.5) * cell - y0, a = x * ax + y * ay, d = x * nX + y * nY, past = Math.max(0, -a, a - l);
-        const w = EDGE * 0.7;
-        up[i] = s.height * Math.exp(-((past / 900) ** 2)) * (Math.exp(-((d / w) ** 2)) - 0.3 * Math.exp(-(((d + 2.6 * w) / w) ** 2)));
+        const w = EDGE * 0.7, tail = d < 0 ? w * long : w;
+        up[i] = s.height * Math.exp(-((past / (900 * Math.sqrt(long))) ** 2)) * (Math.exp(-((d / tail) ** 2)) - (0.3 / long ** 2) * Math.exp(-(((d + 2.6 * w * long) / (w * long)) ** 2)));
       }
     } else for (let i = 0; i < up.length; i++) if (water[i]) up[i] = s.height * Math.exp(-(((i % nx + 0.5) * cell - s.x) ** 2 + ((((i / nx) | 0) + 0.5) * cell - s.y) ** 2) / s.radius ** 2);
     for (let i = 0; i < up.length; i++) if (water[i]) up[i] = Math.max(up[i], -0.6 * h[i]);

@@ -32,6 +32,11 @@ export class Tape {
     for (const k in p) {
       const u = p[k], v = q[k];
       if (typeof u === "number" && typeof v === "number") o[k] = u + (v - u) * f;
+      else if (Array.isArray(u) && u[0]?.id) o[k] = u.map((x) => { // things with an id and numbers
+        const y = v?.find((e) => e.id === x.id), z = { ...x };
+        if (y) for (const n in x) if (typeof x[n] === "number") z[n] = x[n] + (y[n] - x[n]) * f;
+        return z;
+      });
       else if (ArrayBuffer.isView(u) && v) o[k] = u.map((x, i) => x + (v[i] - x) * f);
     }
     return o;

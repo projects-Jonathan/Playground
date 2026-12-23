@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { MapControls } from "../lib/MapControls.js";
-import { loadOverview, loadArea, rim, Backdrop, Surroundings, Terrain, Buildings, Water, U } from "./world.js";
+import { drowned, loadOverview, loadArea, rim, Backdrop, Surroundings, Terrain, Buildings, Water, U } from "./world.js";
+import { God, NUKE, METEOR, BUBBLE, TWISTER, LASER } from "./god.js";
+import { Sweep, TWISTER as EF, ballVolume, meteorTonnes, splashHeight, sunk } from "./sim/powers.js";
 import { Effects, Blocks } from "./effects.js";
 import { CUT, cutBuilding, MAX as MAX_BLOCKS, STRIDE } from "./sim/rubble.js";
 import { Tape } from "./tape.js";
@@ -30,10 +32,11 @@ sun.shadow.bias = -0.0006; sun.shadow.normalBias = 1.5;
 scene.add(sun);
 const fx = new Effects(scene), blocks = new Blocks(scene, MAX_BLOCKS, STRIDE);
 
-const S = { mode: "flood", flood: "sea", blast: null, quake: null, target: new THREE.Vector2(), shake: 0, ratio: 1.5, slow: 0, run: 0, line: null, own: false, go: null, end: null, clock: 0, epi: null, wave: false, blocks: 0, awake: 0 };
+const S = { gods: [], craters: [], god: false, other: "nuke", burst: "ground", pour: null, path: null, start: null, hover: null, mode: "flood", flood: "sea", blasts: [], burns: [], quake: null, target: new THREE.Vector2(), shake: 0, ratio: 1.5, slow: 0, run: 0, line: null, own: false, go: null, end: null, clock: 0, epi: null, wave: false, blocks: 0, awake: 0 };
 let R, terrain, buildings, water, worker, surface, wetInfo = "", world, back, around, phys, loading = 0, pick = null;
 const val = (id) => +$("#" + id).value;
 const speed = () => 2 ** val("speed");
+const waveHeight = () => { const h = 10 ** val("wave"); return h < 10 ? Math.round(h * 2) / 2 : h < 100 ? Math.round(h) : Math.round(h / 10) * 10; };
 const tonnes = () => 10 ** val("tnt");
 const busy = () => loading === 2;
 const corner = (v, half, lo, hi) => Math.min(hi, Math.max(lo, Math.round((v - half) / 1000) * 1000));
@@ -49,7 +52,7 @@ async function load(E, N, stay = false, quiet = false) {
     const next = await loadArea(corner(E, 2000, 800000, 860000), corner(N, 1500, 800000, 845000), world);
     if (quiet && S.used) return;
     const old = R;
-    worker?.terminate(); S.bed = null; U.uPits.value.forEach((v) => v.set(0, 0, 0, 0)); S.map = null; S.crossing = null;
+    worker?.terminate(); S.bed = null; U.uPits.value.forEach((v) => v.set(0, 0, 0, 0)); U.uCutR.value.forEach((v) => v.set(0, 0)); S.map = null; S.crossing = null;
     if (terrain) { scene.remove(terrain.group, buildings.mesh, water.mesh); terrain.dispose(); buildings.dispose(); water.dispose(); }
     R = next; terrain = new Terrain(R); buildings = new Buildings(R, terrain); water = new Water(R, terrain);
     scene.add(terrain.group, buildings.mesh, water.mesh);
@@ -62,6 +65,7 @@ async function load(E, N, stay = false, quiet = false) {
         S.map = data.map; S.waveTime = data.t;
         if (old) worker.postMessage({ spareMap: old }, [old.buffer]);
         if (tape.live) back.showWave(S.map);
+        if (performance.now() - (S.drowned ?? 0) > 500 && tape.live) { S.drowned = performance.now(); around.drown(S.map, R); }
         if (tape.due("map")) tape.put("map", S.map);
         return;
       }
@@ -88,7 +92,7 @@ async function load(E, N, stay = false, quiet = false) {
     }
     aim(THREE.MathUtils.clamp(x, -1900, 1900), THREE.MathUtils.clamp(z, -1400, 1400));
     if (S.epi && S.mode === "quake") aim(S.epi[0] - R.west - R.w / 2, R.south + R.d / 2 - S.epi[1]); // stays where it was put in the sea
-    pick = null;
+    pick = null; S.path = null;
     renderer.shadowMap.needsUpdate = true;
     around.update(camera, R); buildings.detail(camera);
     loading = 2; $("#load").hidden = true;
@@ -179,7 +183,7 @@ function shatter(i) { // returns false when there is no room: then the simple co
 }
 
 function aim(x, z) {
-  S.target.set(x, z);
+  S.target.set(x, z); S.aimed = true; // show the rings again, even while something is going on
   S.epi = null;
   const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell), within = c >= 0 && r >= 0 && c < R.nx && r < R.ny, o = within ? buildings.owner[r * R.nx + c] : -1;
   const E = Math.round(R.west + x + R.w / 2), N = Math.round(R.south + R.d / 2 - z);
@@ -197,12 +201,20 @@ function refresh() { // labels and the marks on the ground
   $("#o-level").textContent = `${val("level").toFixed(1)} m`;
   $("#o-rain").textContent = `${val("rain")} mm/h`; $("#o-rad").textContent = `${val("rad")} m`;
   $("#o-tnt").textContent = t < 1000 ? `${t < 10 ? t.toFixed(1) : Math.round(t)} t` : `${(t / 1000).toFixed(1)} kt`;
-  $("#o-mag").textContent = val("mag").toFixed(1); $("#o-dep").textContent = `${val("dep")} km`; $("#o-wave").textContent = `${val("wave")} m`;
+  $("#o-mag").textContent = val("mag").toFixed(1); $("#o-dep").textContent = `${val("dep")} km`; $("#o-wave").textContent = waveHeight() < 1000 ? `${waveHeight()} m` : "1 km";
   $("#o-exag").textContent = `×${val("exag")}`; $("#o-speed").textContent = `×${speed()}`;
   const word = (id, list) => { $(`#w-${id}`).textContent = list.find(([up]) => val(id) < up)[1]; };
   word("level", [[2.7, "High tide"], [4.6, "Typhoon surge"], [10, "Ground floors"], [25, "Lower floors"], [99, "Far inland"]]);
   word("rain", [[70, "Red rainstorm"], [120, "Black rainstorm"], [158, "Near the record"], [9999, "Above the record"]]);
-  word("wave", [[3, "Dangerous"], [10, "Major"], [20, "Devastating"], [99, "Extreme"]]);
+  word("wave", [[0.48, "Dangerous"], [1, "Major"], [1.31, "Devastating"], [1.75, "Extreme"], [2.2, "Like a tower block"], [2.56, "Over most towers"], [2.685, "As high as IFC"], [2.742, "Over every tower"], [2.98, "Over the Peak"], [9, "Over every mountain"]]);
+  const kt = 10 ** val("yield") / 1000, pools = ballVolume(val("ball") / 2) / 2500, w = 10 ** val("rock"), hit = meteorTonnes(w), size = (q) => (q < 1000 ? `${Math.round(q)} t` : q < 1e6 ? `${q < 1e4 ? (q / 1000).toFixed(1) : Math.round(q / 1000)} kt` : `${(q / 1e6).toFixed(1)} Mt`);
+  $("#o-ball").textContent = `${val("ball")} m`; $("#w-ball").textContent = `${(pools < 1000 ? Math.round(pools) : Math.round(pools / 100) * 100).toLocaleString()} Olympic pools`;
+  $("#o-yield").textContent = kt < 1000 ? `${kt < 10 ? kt.toFixed(1) : Math.round(kt)} kt` : "1 Mt"; word("yield", [[3.8, "Small"], [4.1, "Tactical"], [4.36, "Like Hiroshima"], [5, "Larger than Nagasaki"], [5.7, "Modern warhead"], [9, "City killer"]]);
+  $("#o-rock").textContent = `${Math.round(w)} m`; $("#w-rock").textContent = `Like ${size(hit)} of TNT`;
+  $("#o-ef").textContent = `EF${val("ef")}`; word("ef", [[2, "Peels roofs"], [3, "Strong"], [4, "Severe"], [5, "Devastating"], [9, "Beyond belief"]]);
+  $("#o-beam").textContent = `${val("beam")} m`; word("beam", [[36, "One street"], [70, "One block"], [999, "Several blocks"]]);
+  $$("[data-burst]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.burst === S.burst)); $$("[data-burst-hint]").forEach((b) => (b.hidden = b.dataset.burstHint !== S.burst));
+  $$("[data-path]").forEach((b) => (b.textContent = S.start ? "Now click where it ends." : ""));
   word("tnt", [[1.3, "Large bomb"], [2.5, "Arms depot"], [3.2, "Port explosion"], [9, "Nuclear size"]]);
   word("mag", [[5, "Light"], [6, "Moderate"], [7, "Strong"], [8, "Major"], [99, "Great"]]);
   $$("input[type=range]").forEach((e) => e.style.setProperty("--p", `${((e.value - e.min) / (e.max - e.min)) * 100}%`));
@@ -211,16 +223,17 @@ function refresh() { // labels and the marks on the ground
   $$("[data-flood]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.flood === S.flood));
   $$("[data-for]").forEach((b) => (b.hidden = b.dataset.for !== m));
   $$("[data-sub]").forEach((b) => (b.hidden = b.dataset.sub !== S.flood));
-  $("#run").textContent = m === "flood" ? (S.flood === "sea" ? "Raise the sea" : "Start the rain") : m === "wave" ? "Send the wave" : m === "blast" ? "Detonate" : "Start shaking";
-  const sea = m === "flood" && S.flood === "sea";
-  U.uTarget.value.set(S.target.x, S.target.y, m === "blast" ? radiusFor(45, t) : m === "quake" ? 25 : val("rad"), sea || m === "wave" || S.blast || S.quake ? 0 : 1);
-  U.uRings.value.set(m === "blast" ? radiusFor(22, t) : 0, m === "blast" ? radiusFor(10, t) : 0, 0);
+  $("#run").textContent = m === "flood" ? (S.flood === "sea" ? "Raise the sea" : "Start the rain") : m === "wave" ? "Send the wave" : ({ blast: "Detonate", quake: "Start shaking", bubble: "Drop the water", nuke: "Drop the bomb", meteor: "Call the meteor", twister: "Let it loose", laser: "Fire" })[m];
+  const sea = m === "flood" && S.flood === "sea", bang = m === "blast" ? t : m === "nuke" ? 10 ** val("yield") : m === "meteor" ? meteorTonnes(10 ** val("rock")) : 0;
+  U.uTarget.value.set(S.target.x, S.target.y, bang ? radiusFor(45, bang) : m === "quake" ? 25 : m === "bubble" ? val("ball") / 2 : val("rad"), sea || m === "wave" || (!S.aimed && (S.blasts.length || S.gods.length || S.quake)) || lined() ? 0 : 1);
+  U.uRings.value.set(bang ? radiusFor(22, bang) : 0, bang ? radiusFor(10, bang) : 0, 0);
   const L = S.line ?? [[0, 0], [0, 0]], far = Math.hypot(L[1][0] - L[0][0], L[1][1] - L[0][1]) / 1000, up = m === "quake" && S.epi && uplift(val("mag"), val("dep")).height;
   $("#sets-off").textContent = up ? (up < 0.1 ? "In the sea, but too small or too deep to set off a tsunami." : `In the sea: this will also set off a tsunami, ${up.toFixed(1)} m high where it starts.`) : "";
   $("#line").textContent = S.end ? "Now click the other end of the line." : m === "wave" ? arrival() : "";
   drawMarks();
-  $("#where").textContent = m === "wave" ? `Wave from a ${far.toFixed(1)} km line` : sea ? "Whole coastline" : `Target: ${S.place}`;
-  worker?.postMessage({ speed: (S.flood === "sea" || m === "wave" || S.wave ? 20 : 60) * speed() * going() });
+  $("#where").textContent = lined() ? (m === "twister" ? "Tornado track" : "Laser cut") : m === "wave" ? `Wave from a ${far.toFixed(1)} km line` : sea ? "Whole coastline" : `Target: ${S.place}`;
+  worker?.postMessage({ speed: flow() * speed() * going() });
+  drawPath();
   phys.postMessage({ speed: speed() * going() });
 }
 
@@ -252,14 +265,17 @@ function heading() { // from the middle of the line towards the active area
 }
 function drawMarks() {
   if (!back) return;
-  for (const o of marks.children) o.geometry.dispose();
+  for (const o of marks.children) if (!o.isSprite) o.geometry.dispose();
   marks.clear();
   const p = [], at = ([E, N]) => [E - 832000, 0, 824000 - N], flat = (pts) => { for (let i = 2; i < pts.length; i++) p.push(...at(pts[0]), ...at(pts[i - 1]), ...at(pts[i])); };
   const wide = THREE.MathUtils.clamp(camera.position.length() * 0.004, 20, 160), band = ([a, b], [c, d]) => { const l = Math.hypot(c - a, d - b) || 1, x = (-(d - b) / l) * wide, y = ((c - a) / l) * wide; flat([[a + x, b + y], [c + x, d + y], [c - x, d - y], [a - x, b - y]]); };
   const dot = ([E, N], r) => flat(Array.from({ length: 24 }, (_, i) => [E + r * Math.cos(i * 0.2618), N + r * Math.sin(i * 0.2618)]));
   if (S.mode === "wave" && (S.line || S.end)) {
-    if (S.end) dot(S.end, wide * 3);
-    else {
+    if (S.end) {
+      dot(S.end, wide * 3);
+      if (S.hover) { band(S.end, S.hover); dot(S.hover, wide * 2); wall(S.end, S.hover, null); }
+    } else {
+      if (!S.sent) wall(...S.line, heading().n);
       const { m, n } = heading(), go = (f, s) => [m[0] + (n[0] * f - n[1] * s) * wide, m[1] + (n[1] * f + n[0] * s) * wide];
       band(...S.line); for (const e of S.line) dot(e, wide * 2);
       band(m, go(12, 0)); flat([go(18, 0), go(11, 4.5), go(11, -4.5)]);
@@ -271,19 +287,51 @@ function drawMarks() {
   if (p.length) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); const o = new THREE.Mesh(g, INK); o.frustumCulled = false; o.renderOrder = 3; marks.add(o); }
   marks.position.y = (S.water?.level ?? MEAN_SEA) + (S.wave ? 45 : 3); // clear of the wave marks.wide = wide;
 }
+// The wave as it will rise from the line, at its real height
+const WALL = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: "attribute float up; varying float vU; varying vec3 vW; void main(){ vU=up; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }",
+  fragmentShader: `varying float vU; varying vec3 vW; void main(){ vec3 n=normalize(cross(dFdx(vW),dFdy(vW))); float l=.55+.45*abs(n.y), foam=smoothstep(.86,1.,vU);
+    gl_FragColor=vec4(mix(mix(vec3(.02,.26,.33),vec3(.12,.66,.68),vU)*l,vec3(.93,1.,1.),foam*.8),mix(.55,.86,vU));
+    #include <colorspace_fragment>
+  }` });
+function wall([a, b], [c, d], n) {
+  const h = waveHeight(), l = Math.hypot(c - a, d - b) || 1, w = Math.max(40, h * 1.1), p = [], up = [];
+  n ??= (([x, y]) => ((R.west + R.w / 2 - (a + c) / 2) * x + (R.south + R.d / 2 - (b + d) / 2) * y < 0 ? [-x, -y] : [x, y]))([-(d - b) / l, (c - a) / l]);
+  const shape = [[-2.3, 0], [-1.5, 0.16], [-0.9, 0.42], [-0.42, 0.76], [-0.08, 0.96], [0.14, 1], [0.27, 0.95], [0.2, 0.86], [0.09, 0.66], [0.1, 0.36], [0.24, 0.12], [0.5, 0]], N = 24; // a breaker
+  const at = (i, [s, y]) => { const f = i / N, e = 0.62 + 0.38 * Math.min(1, Math.sin(f * Math.PI) * 2.2); return [a + (c - a) * f + n[0] * s * w - 832000, y * h * e, 824000 - (b + (d - b) * f + n[1] * s * w)]; };
+  for (let i = 0; i < N; i++) for (let k = 1; k < shape.length; k++) for (const [j, q] of [[i, k - 1], [i + 1, k - 1], [i + 1, k], [i, k - 1], [i + 1, k], [i, k]]) { p.push(...at(j, shape[q])); up.push(shape[q][1]); }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); g.setAttribute("up", new THREE.Float32BufferAttribute(up, 1));
+  const o = new THREE.Mesh(g, WALL); o.frustumCulled = false; o.renderOrder = 4;
+  const s = label(h < 1000 ? `${h} m` : "1 km"); s.position.set((a + c) / 2 - 832000, h, 824000 - (b + d) / 2);
+  marks.add(o, s);
+}
+let tag = null;
+function label(text) { // the height, always readable
+  if (tag?.text !== text) {
+    tag?.sprite.material.map.dispose(); tag?.sprite.material.dispose();
+    const c = document.createElement("canvas"), q = c.getContext("2d"); c.width = 256; c.height = 96;
+    q.fillStyle = "rgba(17,20,24,.93)"; q.beginPath(); q.roundRect(8, 8, 240, 80, 40); q.fill();
+    q.fillStyle = "#2fcfc0"; q.font = "600 50px Segoe UI, system-ui, sans-serif"; q.textAlign = "center"; q.textBaseline = "middle"; q.fillText(text, 128, 50);
+    const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, sizeAttenuation: false, depthTest: false, transparent: true, fog: false }));
+    sprite.scale.set(0.13, 0.049, 1); sprite.center.set(0.5, -0.25); sprite.renderOrder = 8; tag = { text, sprite };
+  }
+  return tag.sprite;
+}
 function setEnd(E, N) { // two clicks in the sea make the line
-  if (S.end && Math.hypot(E - S.end[0], N - S.end[1]) > 400) { S.line = [S.end, [E, N]]; S.end = null; S.go = null; S.own = true; } else S.end = [E, N];
+  S.sent = false;
+  if (S.end && Math.hypot(E - S.end[0], N - S.end[1]) > 400) { S.line = [S.end, [E, N]]; S.end = S.hover = null; S.go = null; S.own = true; } else S.end = [E, N];
   refresh();
 }
 function sendWave(source) {
   worker.postMessage({ wave: { ground: world.ground, nx: world.nx, ny: world.ny, cell: world.cell, x: R.west - 800000, y: 848000 - R.south - R.d, source } });
-  S.wave = true;
+  S.wave = S.sent = true;
 }
 
 function run() {
   if (!busy() || (S.mode === "wave" && !S.line)) return;
   if (!S.used) { S.used = true; startTape(); } else { toLive(); play(true); }
-  fold(true);
+  fold(true); S.aimed = false;
   if (S.mode === "flood") {
     if (S.flood === "sea") { worker.postMessage({ sea: val("level") }); $("#drain").hidden = false; }
     else worker.postMessage({ rain: [S.target.x + R.w / 2, S.target.y + R.d / 2, val("rad"), val("rain"), 3600] });
@@ -291,26 +339,10 @@ function run() {
     const { m, n } = heading(), xy = gridXY;
     S.due = crossing().from(S.line.flatMap(xy)) + (S.wave ? S.waveTime ?? 0 : 0);
     S.end = null;
-    sendWave({ height: val("wave"), line: S.line.flatMap(xy), toward: xy([m[0] + n[0] * 1000, m[1] + n[1] * 1000]) });
-  } else if (S.mode === "blast") {
-    if (S.blast) endBlast();
-    const { x, y: z } = S.target, t = tonnes(), y = heightAt(x, z);
-    S.blast = new Blast(x, z, t); around.startBlast(S.blast);
-    // farthest first, so finished buildings can be popped off the end
-    S.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).filter((q) => q[0] < 6500).sort((a, b) => b[0] - a[0]);
-    const cr = craterRadius(t);
-    if (cr > R.cell && !seaAt(x, z)) {
-      const sea = [], m = Math.min(cr * 1.8, 260);
-      for (let a = -m; a <= m; a += 10) for (let b = -m; b <= m; b += 10) if (seaAt(x + a, z + b)) sea.push(x + a, z + b);
-      (S.craters ??= []).push({ x, z, r: cr, y, sea }); pits(S.craters);
-      worker.postMessage({ dig: [S.bed, x + R.w / 2, z + R.d / 2, cr > 40 ? cr * 0.9 : 0] });
-      if (Math.abs(x) < R.w / 2 + cr * 2 && Math.abs(z) < R.d / 2 + cr * 2) phys.postMessage({ ground: S.bed });
-      S.blast.pit = cr > 40 ? cr : 0; // nothing is left of what stood in a big crater
-    }
-    U.uScorch.value.set(x, z, fireballRadius(t) * 1.6);
-    fx.explode(x, Math.max(y, MEAN_SEA), z, t, heightAt);
-    S.shake = Math.min(1, 0.25 + Math.log10(t + 1) * 0.2);
-  } else {
+    sendWave({ height: waveHeight(), line: S.line.flatMap(xy), toward: xy([m[0] + n[0] * 1000, m[1] + n[1] * 1000]) });
+  } else if (S.mode === "blast") detonate(S.target.x, S.target.y, tonnes());
+  else if (POWERS.includes(S.mode)) unleash();
+  else {
     const b = buildings;
     S.due = 0;
     b.sx.fill(0); b.sz.fill(0);
@@ -321,27 +353,207 @@ function run() {
   }
   refresh();
 }
+// An explosion, on the ground or `up` metres above it
+function detonate(x, z, t, up = 0, cr = up ? 0 : craterRadius(t), column = true) {
+  const y = heightAt(x, z), B = new Blast(x, z, t, up);
+  around.startBlast(B); S.blasts.push(B);
+  // farthest first, so finished buildings can be popped off the end
+  B.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).filter((q) => q[0] < 6500).sort((a, b) => b[0] - a[0]);
+  cr = Math.min(cr, 300);
+  if (cr > R.cell && !seaAt(x, z)) {
+    dig({ x, z, r: cr, y });
+    B.pit = cr > 40 ? cr : 0; // nothing is left of what stood in a big crater
+  }
+  S.burns.push([x, z, Math.min(1100, fireballRadius(t) * 1.6)]); burn(S.burns);
+  B.fire = fx.explode(x, Math.max(y, MEAN_SEA) + up, z, t, heightAt, up, column);
+  S.shake = Math.max(S.shake, Math.min(1, 0.25 + Math.log10(t + 1) * 0.2));
+}
+function dig(p, solid = true) { // a new crater or trench
+  const { x, z, r, x1 = x, z1 = z } = p, m = r * 1.8, step = Math.max(10, m / 26);
+  p.sea = []; p.gap = step * 0.9;
+  for (let a = Math.min(x, x1) - m; a <= Math.max(x, x1) + m; a += step) for (let b = Math.min(z, z1) - m; b <= Math.max(z, z1) + m; b += step) if (seaAt(a, b)) p.sea.push(a, b);
+  S.craters.push(p); pits(S.craters, p);
+  worker.postMessage({ dig: [S.bed, (x + x1) / 2 + R.w / 2, (z + z1) / 2 + R.d / 2, r > 40 || x1 !== x ? r * 0.9 : 0] });
+  if (solid && Math.abs(x) < R.w / 2 + r * 2 && Math.abs(z) < R.d / 2 + r * 2) phys.postMessage({ ground: S.bed });
+}
+
+// --- God mode ---------------------------------------------------------------------------
+const POWERS = ["bubble", "nuke", "meteor", "twister", "laser"], god = new God(scene), path = new THREE.Group();
+scene.add(path);
+const lined = () => S.mode === "twister" || S.mode === "laser"; // powers that go along a line
+const route = () => S.path ?? [[S.target.x - 700, S.target.y], [S.target.x + 700, S.target.y]];
+const airHeight = (t) => Math.min(2200, 215 * Math.cbrt(t / 1000));
+let made = 0;
+function unleash() {
+  const { x, y: z } = S.target, ground = Math.max(heightAt(x, z), MEAN_SEA), f = { id: ++made, x, z, y: 9000, r: 1, age: 0, s: 1, ground };
+  if (S.mode === "nuke") { const t = 10 ** val("yield"), up = S.burst === "air" ? airHeight(t) : 0; Object.assign(f, { k: NUKE, t, up, from: up + ground + 1500 + Math.min(1500, t / 200), time: 4.2 }); }
+  else if (S.mode === "meteor") {
+    const w = 10 ** val("rock"), a = Math.atan2(camera.position.z - z, camera.position.x - x) - 2.45; // from behind, across the view
+    Object.assign(f, { k: METEOR, r: w / 2, t: meteorTonnes(w), tx: x, tz: z, dx: Math.cos(a) * 6500, dz: Math.sin(a) * 6500, dy: 4300, time: 3.4, epi: S.epi });
+  } else if (S.mode === "bubble") {
+    const r = val("ball") / 2;
+    Object.assign(f, { k: BUBBLE, r, s: 0, wob: 1, gap: 70 + r * 0.7, below: 0, open: Math.abs(x) < R.w / 2 && Math.abs(z) < R.d / 2 });
+    f.y = ground + f.gap + r;
+  } else {
+    const [[x0, z0], [x1, z1]] = route(), ef = EF[val("ef")], r = S.mode === "twister" ? ef[0] : val("beam") / 2;
+    f.w = S.mode === "twister" ? new Sweep(x0, z0, x1, z1, { speed: 55, radius: r, kPa: ef[2] }) : new Sweep(x0, z0, x1, z1, { speed: 130, radius: r, kPa: 130, cut: r });
+    Object.assign(f, { k: S.mode === "twister" ? TWISTER : LASER, r, s: 0, x: x0, z: z0, x0, z0, dugX: x0, dugZ: z0, glow: 0, v: ef[1] });
+    around.startSweep(f.w); S.gone = true;
+  }
+  S.gods.push(f);
+}
+function act(dt) { // everything the powers do in one frame
+  const b = buildings, H = (x, z) => Math.max(heightAt(x, z), MEAN_SEA), rnd = Math.random;
+  let dirty = false;
+  S.beat = ((S.beat ?? 0) + 1) % 60;
+  for (const f of S.gods) {
+    f.age += dt;
+    if (f.k === NUKE) {
+      const u = f.age / f.time;
+      f.y = f.ground + f.up + (f.from - f.ground - f.up) * (1 - u * u);
+      if (u >= 1) { f.over = true; const R0 = fireballRadius(f.t); detonate(f.x, f.z, f.t, f.up, undefined, false); fx.mushroom(f.x, f.ground + f.up, f.z, R0, f.ground); }
+    } else if (f.k === METEOR) {
+      const was = Math.max(0, 1 - (f.age - dt) / f.time), u = Math.max(0, 1 - f.age / f.time), at = (v) => [f.tx + f.dx * v, f.ground + f.dy * v, f.tz + f.dz * v];
+      [f.x, f.y, f.z] = at(u);
+      for (let k = 0; k < 14; k++) { const [x, y, z] = at(u + (was - u) * rnd()), s = 14 + f.r; fx.puff(x + (rnd() - 0.5) * s, y + (rnd() - 0.5) * s, z + (rnd() - 0.5) * s, -f.dx * 0.008, 6 - f.dy * 0.004, -f.dz * 0.008, s * (0.9 + rnd() * 0.8), 2.5 + rnd() * 3.5, 0.2 + rnd() * 0.25, 1.3, 1.3); }
+      if (u <= 0) {
+        f.over = true; detonate(f.tx, f.tz, f.t, 0, craterRadius(f.t) * 1.3);
+        if (f.epi) sendWave({ height: splashHeight(f.t), radius: 1300, x: f.epi[0] - 800000, y: 848000 - f.epi[1] });
+      }
+    } else if (f.k === BUBBLE) dirty = pour(f, dt) || dirty;
+    else {
+      const w = f.w, laser = f.k === LASER, going = f.age > (laser ? 0.7 : 1.6);
+      if (going && !w.done) w.step(dt);
+      f.x = w.x; f.z = w.z; f.y = H(w.x, w.z);
+      f.s = w.done ? Math.max(0, f.s - dt / (laser ? 0.4 : 2.5)) : Math.min(1, f.s + dt / (laser ? 0.6 : 1.6));
+      if (going && f.s > 0.05) {
+        for (let i = 0; i < b.n; i++) {
+          const d = Math.max(0, w.off(b.cx[i], b.cz[i], w.px, w.pz) - b.size[i] * 0.5);
+          if (d > w.reach) continue;
+          const dx = b.cx[i] - w.x, dz = b.cz[i] - w.z;
+          if (d < w.cut) { if (!b.gone[i]) { b.hit(i, 4, dx, dz); b.gone[i] = 1; b.resid[i] = 0; breaking.push({ i, whole: true, list: new Float32Array(0), angle: 0 }); fx.collapse(b.cx[i], b.base[i], b.cz[i], b.size[i], b.h[i]); dirty = true; } continue; }
+          const l = blastLevel(w.at(d), blastCapacity(b.type[i], b.hs[i], b.rnd[i]));
+          if (l > b.level[i]) b.hit(i, l, laser ? dx : -dz, laser ? dz : dx, rnd() * 0.3, { kind: "hit", push: laser ? 3 : 7 }); // a tornado pushes things round it
+        }
+        around.sweep(w, R, S.beat % 10 === 0);
+        S.shake = Math.max(S.shake, laser ? 0.22 : 0.16);
+      }
+      if (laser) {
+        f.glow = w.done ? Math.max(0, f.glow - dt / 9) : going ? 1 : 0;
+        if (going && (Math.hypot(w.x - f.dugX, w.z - f.dugZ) > Math.max(70, f.r * 2) || (w.done && !f.last))) {
+          if (Math.hypot(w.x - f.dugX, w.z - f.dugZ) > 1) dig({ x: f.dugX, z: f.dugZ, x1: w.x, z1: w.z, r: f.r, y: f.y, of: f.id }, w.done || (f.cuts = (f.cuts ?? 0) + 1) % 4 === 0);
+          f.dugX = w.x; f.dugZ = w.z; f.last = w.done;
+        }
+        if (!w.done && going) for (let k = 0; k < 3; k++) {
+          const a = rnd() * 6.283, sea = seaAt(w.x, w.z), v = 10 + rnd() * 30;
+          fx.puff(w.x + Math.cos(a) * f.r * 0.6, f.y + 4, w.z + Math.sin(a) * f.r * 0.6, Math.cos(a) * 9, 18 + rnd() * 26, Math.sin(a) * 9, f.r * (0.6 + rnd() * 0.5), 3 + rnd() * 4, sea ? 0.92 : 0.25 + rnd() * 0.2, sea ? 0 : 0.9);
+          fx.shards.add(w.x, f.y + 3, w.z, Math.cos(a) * v, 20 + rnd() * 45, Math.sin(a) * v, 0.6 + rnd() * 2.2, f.y, 0.3);
+        }
+        if (w.done && f.glow <= 0 && f.s <= 0) f.over = true;
+      } else {
+        if (f.s > 0.3) for (let k = 0; k < 5; k++) { // dust and spray round its foot
+          const a = rnd() * 6.283, q = f.r * (0.35 + rnd() * 0.9), v = f.v * 0.8, x = w.x + Math.cos(a) * q, z = w.z + Math.sin(a) * q, sea = seaAt(x, z);
+          fx.puff(x, H(x, z) + f.r * 0.08, z, -Math.sin(a) * v, 5 + rnd() * 22, Math.cos(a) * v, f.r * (0.2 + 0.2 * rnd()), 2 + rnd() * 2.5, sea ? 0.85 : 0.38 + rnd() * 0.15, 0, 1);
+          if (!sea && k < 3) fx.shards.add(x, f.y + 5, z, -Math.sin(a) * v, 25 + rnd() * 45, Math.cos(a) * v, 1 + rnd() * 3, f.y, 0.35);
+        }
+        if (S.beat % 4 === 0) phys.postMessage({ wind: f.s > 0.3 ? { x: w.x, y: f.y, z: w.z, r: f.r, v: f.v * f.s } : null });
+        if (w.done && f.s <= 0) { f.over = true; phys.postMessage({ wind: null }); }
+      }
+    }
+  }
+  if (S.gods.some((f) => f.over)) { S.gods = S.gods.filter((f) => !f.over); refresh(); }
+  return dirty;
+}
+function pour(f, dt) { // the ball of water: it swells, hangs there, drops, and runs out over the ground
+  const b = buildings, r = f.r, hang = 2.6, t = f.age - hang, was = f.below;
+  f.s = Math.min(1, 1 - Math.pow(1 - Math.min(1, f.age / 1.5), 3)); f.wob = 1 + Math.max(0, t) * 0.8;
+  if (t <= 0) { f.y = f.ground + f.gap + r + Math.sin(f.age * 1.7) * r * 0.02; return false; }
+  f.speed = Math.min(75, (f.speed ?? 0) + 15 * dt); f.gap -= f.speed * dt; f.below = Math.max(0, -f.gap);
+  f.y = f.ground + f.gap + r;
+  if (f.gap < 520) for (let i = 0; i < b.n; i++) { // roofs first
+    const d = Math.max(0, Math.hypot(b.cx[i] - f.x, b.cz[i] - f.z) - b.size[i] * 0.4);
+    if (b.level[i] < 4 && d < r && f.y - Math.sqrt(r * r - d * d) < b.base[i] + b.h[i] * 0.85) b.hit(i, 4, b.cx[i] - f.x, b.cz[i] - f.z, 0, { kind: "blast", x: f.x, z: f.z, near: 2, push: 16 });
+  }
+  if (!f.below) return false;
+  if (!was) { S.shake = Math.max(S.shake, 0.9); S.pour = S.clock; refresh(); }
+  const part = sunk(r, f.below) - sunk(r, was), edge = Math.sqrt(Math.max(0, Math.min(f.below, r) * (2 * r - Math.min(f.below, r))));
+  if (part > 0) worker.postMessage({ pour: [f.x + R.w / 2, f.z + R.d / 2, Math.max(25, edge), ballVolume(r) * part] });
+  for (let k = 0; k < 16; k++) { // spray
+    const a = Math.random() * 6.283, v = 12 + Math.random() * 40;
+    fx.puff(f.x + Math.cos(a) * edge, f.ground + 6 + Math.random() * r * 0.2, f.z + Math.sin(a) * edge, Math.cos(a) * v, 8 + Math.random() * 30, Math.sin(a) * v, r * (0.12 + 0.16 * Math.random()), 2 + Math.random() * 2.5, 0.9 + Math.random() * 0.12, 0, 1.4);
+  }
+  if (f.below >= 2 * r) f.over = true;
+  return true;
+}
+function crush(b) { // deep water brings down what stands in it
+  let any = false;
+  for (let i = 0; i < b.n; i++) { const l = drowned(b.wet[i], b.h[i]); if (l > b.level[i]) { b.hit(i, l); any = true; } }
+  return any;
+}
+// Flowing water is shown sped up; what comes out of a bubble starts slowly, to be seen
+const flow = () => (S.pour !== null ? THREE.MathUtils.clamp(2.5 + (S.clock - S.pour - 5) * 1.6, 2.5, 20) : S.flood === "sea" || S.mode === "wave" || S.wave ? 20 : 60);
+const things = () => S.gods.map(({ id, k, x, y, z, r, age, s, wob = 0, glow = 0, x0 = 0, z0 = 0 }) => ({ id, k, x, y, z, r, age, s, wob, glow, x0, z0 }));
+function touch(x, z) { // a click on the map
+  S.gone = false;
+  if (lined()) {
+    if (S.start && Math.hypot(x - S.start[0], z - S.start[1]) > 60) { S.path = [S.start, [x, z]]; S.start = S.hover = null; } else S.start = [x, z];
+  }
+  aim(x, z);
+}
+function drawPath() {
+  for (const o of path.children) o.geometry.dispose();
+  path.clear();
+  if (!R || !lined() || S.gone) return; // gone: this one has been used
+  const ends = S.start ? (S.hover ? [S.start, S.hover] : [S.start, S.start]) : route(), [[x0, z0], [x1, z1]] = ends, l = Math.hypot(x1 - x0, z1 - z0), p = [], r = S.mode === "twister" ? EF[val("ef")][0] : val("beam") / 2;
+  const ux = l ? (x1 - x0) / l : 1, uz = l ? (z1 - z0) / l : 0, n = Math.max(1, Math.ceil(l / 25)), at = (a, s) => { const x = x0 + ux * a - uz * s, z = z0 + uz * a + ux * s; return [x, Math.max(heightAt(x, z), MEAN_SEA) + 3, z]; };
+  const strip = (s0, s1) => { for (let i = 0; i < n; i++) { const a = (l * i) / n, b = (l * (i + 1)) / n; p.push(...at(a, s0), ...at(b, s0), ...at(b, s1), ...at(a, s0), ...at(b, s1), ...at(a, s1)); } };
+  const w = THREE.MathUtils.clamp(Math.hypot(camera.position.x - (x0 + x1) / 2, camera.position.y, camera.position.z - (z0 + z1) / 2) * 0.0035, 2, 60);
+  if (l) { strip(-r - w, -r); strip(r, r + w); for (let a = l; a > r * 0.5; a -= Math.max(r * 2.5, w * 16)) p.push(...at(a, 0), ...at(a - w * 6, w * 4), ...at(a - w * 6, -w * 4)); }
+  for (const e of [0, l]) for (let i = 0; i < 24; i++) p.push(...at(e, 0), ...at(e + Math.cos(i * 0.2618) * w * 3, Math.sin(i * 0.2618) * w * 3), ...at(e + Math.cos((i + 1) * 0.2618) * w * 3, Math.sin((i + 1) * 0.2618) * w * 3));
+  const show = (m) => { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p.splice(0), 3)); const o = new THREE.Mesh(g, m); o.frustumCulled = false; o.renderOrder = 7; path.add(o); };
+  show(OVER);
+  if (l) { strip(-r, r); show(FAINT); } // the way it goes
+}
+const FAINT = new THREE.MeshBasicMaterial({ color: 0xff5470, side: THREE.DoubleSide, transparent: true, opacity: 0.2, depthWrite: false, depthTest: false });
+const OVER = new THREE.MeshBasicMaterial({ color: 0xff5470, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false, depthTest: false });
+function godMode(on) {
+  if (on === S.god) return;
+  S.god = on; document.body.classList.toggle("god", on); $("#god").setAttribute("aria-pressed", on);
+  $("#usual").hidden = on; $("#powers").hidden = !on;
+  [S.mode, S.other] = [S.other, S.mode]; S.end = S.start = S.hover = null; pick = null; offerArea(); refresh();
+}
+
 function seaAt(x, z) {
   const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell);
   if (c >= 0 && r >= 0 && c < R.nx && r < R.ny) return !!(R.flags[r * R.nx + c] & 1);
   const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
   return around.isSea(E, N) ?? !(back.height(E, N) >= 0);
 }
-function pits(list) { // the ground with these craters in it
-  terrain.reset(); for (const p of list) terrain.crater(p);
-  around.dig(list); S.bed = terrain.solid(); water.dig(S.bed);
+function pits(list, fresh) { // the ground with these craters in it; fresh: only this one is new
+  if (fresh) terrain.crater(fresh); else { terrain.reset(); for (const p of list) terrain.crater(p); }
+  around.dig(list, fresh); S.bed = terrain.solid(); water.dig(S.bed);
+  const cuts = new Map(); // the pieces of a trench, as one line
+  for (const p of list) if (p.x1 !== undefined) { const c = cuts.get(p.of); if (c) { c.x1 = p.x1; c.z1 = p.z1; c.y = Math.min(c.y, p.y); } else cuts.set(p.of, { ...p }); }
+  const last = [...cuts.values()].slice(-8);
+  U.uCuts.value.forEach((v, i) => { const c = last[i]; if (c) v.set(c.x, c.z, c.x1, c.z1); U.uCutR.value[i].set(c ? c.r : 0, c ? Math.max(2, c.y) : 0); });
+  list = list.filter((p) => p.x1 === undefined);
   U.uPits.value.forEach((v, k) => { const p = list[list.length - 1 - k]; if (p) v.set(p.x, p.z, p.r, p.y); else v.set(0, 0, 0, 0); });
 }
-function endBlast() { S.blast = null; U.uShock.value.w = 0; fx.shock(1, 0); }
+function burn(list) { U.uScorch.value.forEach((v, k) => v.set(...(list[list.length - 1 - k] ?? [0, 0, 0]))); }
+function fires(list, gods) { // fireballs and shock fronts, in the air and on the ground, and what the powers brought
+  fx.draw(list, god.draw(gods, camera));
+  const on = list.filter((f) => f.s > 0.001 && f.r > f.up).map((f) => ({ ...f, r: Math.sqrt(f.r * f.r - f.up * f.up) }));
+  U.uShock.value.forEach((v, k) => { const f = on[on.length - 1 - k]; if (f) v.set(f.x, f.z, f.r, f.s); else v.set(0, 0, 0, 0); });
+}
 
 function clear() {
   S.used = S.wave = false; S.waveTime = 0; S.due = 0; S.craters = []; S.over = false; tape.reset(); showPlayer(); back.hideWave(); around.reset();
-  endBlast(); S.quake = null; S.shake = 0; U.uQuake.value.w = 0; U.uScorch.value.z = 0;
-  fx.reset(); blocks.set([], 0); S.blocks = S.awake = S.pending = 0; breaking = []; wetInfo = ""; $("#drain").hidden = true;
+  S.gods = []; S.gone = false; S.pour = null; S.sent = false; S.start = S.hover = null; god.draw([], camera); S.blasts = []; S.burns = []; burn([]); S.quake = null; S.shake = 0; U.uQuake.value.w = 0;
+  fx.reset(); fires([], []); blocks.set([], 0); S.blocks = S.awake = S.pending = 0; breaking = []; wetInfo = ""; $("#drain").hidden = true;
 }
 function reset() {
   if (!busy()) return;
-  clear(); pits([]); buildings.reset(); worker.postMessage({ reset: ++S.run }); S.water = { t: 0, level: MEAN_SEA }; phys.postMessage({ reset: ++S.physRun });
+  clear(); phys.postMessage({ wind: null }); pits([]); buildings.reset(); worker.postMessage({ reset: ++S.run }); S.water = { t: 0, level: MEAN_SEA }; phys.postMessage({ reset: ++S.physRun });
   renderer.shadowMap.needsUpdate = true; refresh();
 }
 
@@ -354,12 +566,12 @@ const onCollapse = (i) => {
 function simulate(dt) {
   const b = buildings;
   let dirty = false;
-  if (S.blast) {
-    const B = S.blast, r = B.step(dt), q = S.queue;
+  for (const B of S.blasts) { // each has its own shock front
+    const r = (B.step(dt), B.ground), q = B.queue;
     while (q.length && q[q.length - 1][0] <= r) {
       const [d, i] = q.pop();
-      const p = overpressure(d, B.tonnes), cap = blastCapacity(b.type[i], b.hs[i], b.rnd[i]);
-      const l = blastLevel(p, cap), near = d / (fireballRadius(B.tonnes) * 1.2), dx = b.cx[i] - B.x, dz = b.cz[i] - B.z;
+      const p = B.at(d), cap = blastCapacity(b.type[i], b.hs[i], b.rnd[i]);
+      const l = blastLevel(p, cap), near = Math.hypot(d, B.up) / (fireballRadius(B.tonnes) * 1.2), dx = b.cx[i] - B.x, dz = b.cz[i] - B.z;
       // the front of a building bursts at once; the rest gives way a moment later
       if (l > b.level[i] && b.type[i] < 3 && d < 3500) fx.facade(b.box.subarray(i * 7, i * 7 + 7), dx, dz, l, near < 1, b.parent[i] < 0 ? b.base[i] : b.ground[i]);
       if (B.pit) {
@@ -368,9 +580,8 @@ function simulate(dt) {
       }
       b.hit(i, l, dx, dz, near < 1 ? 0 : 0.08 + Math.random() * 0.4, { kind: "blast", x: B.x, z: B.z, near, push: Math.min(32, 5 + (p / cap) * 4) });
     }
-    const s = Math.min(1, overpressure(r, B.tonnes) / 40);
-    U.uShock.value.set(B.x, B.z, r, s); fx.shock(r, s);
-    if (r > 5200 && !q.length) { endBlast(); refresh(); }
+    B.fire.r = B.r; B.fire.s = Math.min(1, overpressure(B.r, B.tonnes) / 40);
+    if (r > B.end && !q.length) { B.fire.s = 0; B.fire.over = B.over = true; }
   }
   if (S.quake) {
     const Q = S.quake, ex = val("exag");
@@ -388,10 +599,12 @@ function simulate(dt) {
     dirty = true;
     if (Q.done) { S.quake = null; U.uQuake.value.w = 0; b.sx.fill(0); b.sz.fill(0); refresh(); }
   }
-  around.simulate(dt, S.blast, S.water.level, val("exag"), R);
+  if (S.gods.length) dirty = act(dt) || dirty;
+  around.simulate(dt, S.blasts, S.water.level, val("exag"), R);
   if (b.update(dt, onCollapse) || dirty) { b.write(); S.drawn = true; renderer.shadowMap.needsUpdate = true; }
   if (breaking.length) { phys.postMessage({ break: breaking }); breaking = []; }
-  fx.update(dt);
+  if (S.blasts.some((B) => B.over)) { S.blasts = S.blasts.filter((B) => !B.over); refresh(); }
+  fx.update(dt); fires(fx.fires, S.gods);
 }
 
 // --- playback ---------------------------------------------------------------------------
@@ -407,15 +620,13 @@ function show(c, s) { // a moment of the past: what changed, and the small state
 }
 const smallNow = () => ({
   sea: S.water?.level ?? MEAN_SEA, wave: S.wave && S.map ? "on" : "off", clock: around.uni.uClock.value, bank: around.uni.uBank.value.slice(), shards: fx.shards.uni.uNow.value,
-  shock: Float32Array.from(U.uShock.value.toArray()), quake: Float32Array.from(U.uQuake.value.toArray()), scorch: U.uScorch.value.toArray().join(), dome: fx.suni.uA.value, domeAt: fx.dome.position.toArray().join(),
-  ball: fx.age >= 0 ? { slow: fx.slow, R: fx.R, o: fx.o } : null, age: fx.age, craters: String(S.craters?.length ?? 0), shake: S.shake, counts: S.counts, extra: S.extra, time: S.clock,
+  gods: things(), fires: fx.fires.map((f) => ({ ...f })), burns: String(S.burns.length), quake: Float32Array.from(U.uQuake.value.toArray()), craters: String(S.craters?.length ?? 0), shake: S.shake, counts: S.counts, extra: S.extra, time: S.clock,
 });
 function small(s) {
   back.sea.position.y = around.uni.uSea.value = s.sea;
   if (s.wave === "off") back.hideWave(); else if (back.waves) { back.waves.visible = true; U.uWaveOn.value = 1; }
   around.uni.uClock.value = s.clock; around.uni.uBank.value.set(s.bank); fx.shards.uni.uNow.value = s.shards; fx.shards.mesh.visible = s.shards < fx.shards.until;
-  U.uShock.value.fromArray(s.shock); U.uQuake.value.fromArray(s.quake); U.uScorch.value.fromArray(s.scorch.split(",").map(Number));
-  fx.dome.position.fromArray(s.domeAt.split(",").map(Number)); fx.shock(s.shock[2], s.dome); fx.pose(s.ball ? { ...s.ball, age: Math.max(0, s.age) } : { age: -1 });
+  U.uQuake.value.fromArray(s.quake); burn(S.burns.slice(0, +s.burns)); fires(s.fires, s.gods);
   if (terrain.dug !== +s.craters) { pits((S.craters ?? []).slice(0, +s.craters)); terrain.dug = +s.craters; }
   if (s.counts) results(s.counts, s.extra);
   S.clock = s.time; S.jolt = s.shake;
@@ -437,7 +648,7 @@ function record() {
   terrain.dug = S.craters?.length ?? 0;
   tape.state(smallNow());
 }
-const happening = () => S.blast || S.quake || S.wave || S.awake || S.pending || breaking.length || buildings.moving || fx.live > 0 || fx.age >= 0 || (S.water.t > 0 && !S.water.over) || (S.mode !== "blast" && S.mode !== "quake" && tape.end < 1);
+const happening = () => S.gods.length || fx.clouds.length || S.blasts.length || S.quake || S.wave || S.awake || S.pending || breaking.length || buildings.moving || fx.live > 0 || fx.fires.length || (S.water.t > 0 && !S.water.over) || (S.mode !== "blast" && S.mode !== "quake" && tape.end < 1);
 function toLive() { // to the end, where the simulation goes on
   if (tape.live) return;
   tape.live = true; tape.head = tape.end;
@@ -503,6 +714,7 @@ function report() {
     let area = 0, deep = 0;
     for (let i = 0; i < surface.length; i++) if (!(R.flags[i] & 3)) { const d = surface[i] - (S.bed ?? R.ground)[i]; if (d > 0.1) { area++; if (d > deep) deep = d; } }
     const wet = buildings.soak(surface, S.bed ?? R.ground);
+    if ((S.pour !== null || S.wave) && tape.live) crush(buildings);
     buildings.write(); S.drawn = true;
     wetInfo = `${S.wave ? "Normal sea" : "Sea level"}: ${S.water.level.toFixed(1)} m${S.water.raining ? ", raining" : ""}\nLand flooded: ${((area * R.cell * R.cell) / 1e6).toFixed(2)} km²\nBuildings reached: ${wet.toLocaleString()}\nDeepest: ${deep.toFixed(1)} m\nFlood time: ${(S.water.t / 60).toFixed(1)} min`;
     out.push(wetInfo);
@@ -510,7 +722,8 @@ function report() {
   if (S.wave && S.water.waiting && S.due > S.waveTime) out.unshift(`Wave arrives in: ${Math.ceil((S.due - S.waveTime) / 60 / speed())} s`);
   if (S.wave) out.push(`Highest sea here: ${(S.water.peak ?? S.water.level).toFixed(1)} m`);
   if (S.quake) out.push(`Shaking: ${Math.min(S.quake.t, S.quake.seconds).toFixed(0)} of ${S.quake.seconds.toFixed(0)} s\nPeak shaking: ${S.quake.pga.toFixed(2)} g`);
-  if (S.blast) out.push(`Shock front: ${Math.round(S.blast.r)} m`);
+  if (S.blasts.length === 1) out.push(`Shock front: ${Math.round(S.blasts[0].r)} m`);
+  else if (S.blasts.length) out.push(`Shock fronts: ${S.blasts.length}`);
   if (S.blocks) out.push(`Falling blocks: ${S.awake.toLocaleString()} of ${S.blocks.toLocaleString()}`);
   const [some, all] = S.used ? around.damaged() : [0, 0];
   if (some) out.push(`Damaged farther out: ${some.toLocaleString()}`, `Collapsed farther out: ${all.toLocaleString()}`);
@@ -562,6 +775,7 @@ function frame(now) {
   if (going()) simulate(real * speed());
   roll(real);
   if (!S.used || going() || (tape.playing && !tape.live)) S.clock += tape.live ? real : 0;
+  if (S.moved) { S.moved = false; if (S.mode === "wave") drawMarks(); else drawPath(); }
   controls.update(); lift();
   const ex = R.west + R.w / 2, ey = R.south + R.d / 2; // keep the view over Hong Kong
   controls.target.x = THREE.MathUtils.clamp(controls.target.x, 801000 - ex, 863000 - ex);
@@ -577,7 +791,7 @@ function frame(now) {
   if (going()) S.shake *= Math.exp(-1.4 * real);
   camera.position.add(jolt); renderer.render(scene, camera); camera.position.sub(jolt);
   frames++;
-  if (now - tReport > 400) { tReport = now; if (tape.live) report(); if (marks.children.length) drawMarks(); }
+  if (now - tReport > 400) { tReport = now; if (tape.live) report(); if (marks.children.length) drawMarks(); if (path.children.length) drawPath(); if (S.pour !== null) worker.postMessage({ speed: flow() * speed() * going() }); }
   if (S.used && now - (S.tick ?? 0) > 100) { S.tick = now; showPlayer(); }
   if (now - tAround > 150) { tAround = now; follow(now); around.update(camera, R); if (buildings.detail(camera)) renderer.shadowMap.needsUpdate = true; }
   if (now - since > 1000) { S.fps = (frames * 1000) / (now - since); $("#fps").textContent = `${S.fps.toFixed(0)} fps`; frames = 0; since = now; adapt(); }
@@ -611,15 +825,28 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     if (c < 0 || r < 0 || c >= R.nx || r >= R.ny) {
       const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
       if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) < 0 && S.mode === "wave") setEnd(E, N); else if (back.height(E, N) !== null && S.mode !== "wave" && (S.used || (S.mode === "quake" && back.height(E, N) < 0))) { // anywhere on the map; only rain needs the detailed area
-        pick = S.mode === "flood" && S.flood === "rain" ? [E, N] : null; if (S.mode !== "flood") aim(x, z); offerArea();
+        pick = (S.mode === "flood" && S.flood === "rain") || S.mode === "bubble" ? [E, N] : null; if (S.mode !== "flood" && S.mode !== "bubble") touch(x, z); offerArea();
       } else if (back.height(E, N) !== null && !S.used) load(E, N, true); return; }
       t += Math.max(4, (y - 960) * 0.8);
       continue;
     }
     const i = r * R.nx + c, own = buildings.owner[i];
-    if (y <= Math.max(R.flags[i] & 1 ? -8 : terrain.y[i], MEAN_SEA) || (own >= 0 && buildings.level[own] < 4 && y <= buildings.top[i])) { pick = null; if (S.mode !== "wave") aim(x, z); else if (R.flags[i] & 1) setEnd(R.west + R.w / 2 + x, R.south + R.d / 2 - z); offerArea(); return; }
+    if (y <= Math.max(R.flags[i] & 1 ? -8 : terrain.y[i], MEAN_SEA) || (own >= 0 && buildings.level[own] < 4 && y <= buildings.top[i])) { pick = null; if (S.mode !== "wave") touch(x, z); else if (R.flags[i] & 1) setEnd(R.west + R.w / 2 + x, R.south + R.d / 2 - z); offerArea(); return; }
     t += 2.5;
   }
+});
+
+// Between the two clicks of a line the other end follows the mouse
+renderer.domElement.addEventListener("pointermove", (e) => {
+  if (e.buttons || e.pointerType === "touch" || !busy() || !(S.mode === "wave" ? S.end : lined() && S.start)) return;
+  ray.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2), camera);
+  const { origin: o, direction: d } = ray.ray, wave = S.mode === "wave";
+  if (d.y > -0.01) return;
+  let t = (o.y - MEAN_SEA) / -d.y;
+  if (!wave) for (let k = 0; k < 6; k++) t = (o.y - Math.max(MEAN_SEA, heightAt(o.x + d.x * t, o.z + d.z * t))) / -d.y; // down to the ground
+  const x = o.x + d.x * t, z = o.z + d.z * t;
+  S.hover = wave ? [R.west + R.w / 2 + x, R.south + R.d / 2 - z] : [x, z];
+  S.moved = true; // drawn with the next frame
 });
 
 const farHeight = (E, N) => around.height(E, N) ?? back.height(E, N);
@@ -632,7 +859,10 @@ function offerArea() {
 }
 $("#offer button").addEventListener("click", () => { if (S.offer) { load(...S.offer, true); } });
 
-$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.mode; S.end = null; pick = null; refresh(); }));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.gone = false; S.mode = b.dataset.mode; S.end = S.start = S.hover = null; pick = null; offerArea(); refresh(); }));
+$("#god").addEventListener("click", () => godMode(!S.god));
+$$("[data-burst]").forEach((b) => b.addEventListener("click", () => { S.burst = b.dataset.burst; refresh(); }));
+$("#wave").addEventListener("input", () => { S.sent = false; });
 $$("[data-flood]").forEach((b) => b.addEventListener("click", () => { S.flood = b.dataset.flood; refresh(); }));
 $$("[data-level]").forEach((b) => b.addEventListener("click", () => { $("#level").value = b.dataset.level; refresh(); }));
 $$("input[type=range]").forEach((e) => e.addEventListener("input", refresh));

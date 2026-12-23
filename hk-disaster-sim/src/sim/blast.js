@@ -27,7 +27,10 @@ export function blastLevel(p, capacity) { // 0 none .. 4 collapsed
 }
 
 export class Blast {
-  constructor(x, z, tonnes) { Object.assign(this, { x, z, tonnes, t: 0, r: 1, reach: radiusFor(1, tonnes) }); }
+  // up: height above the ground. The shock front of an air burst reaches the ground later, and is stronger there for being reflected
+  constructor(x, z, tonnes, up = 0) { Object.assign(this, { x, z, tonnes, up, t: 0, r: 1, end: Math.min(16000, Math.max(5200, radiusFor(3, tonnes))) }); }
+  get ground() { return this.up ? Math.sqrt(Math.max(0, this.r * this.r - this.up * this.up)) : this.r; } // how far it has come along the ground
+  at(d) { return this.up ? 1.8 * overpressure(Math.hypot(d, this.up), this.tonnes) : overpressure(d, this.tonnes); }
   step(dt) { // advance the shock front; it slows to the speed of sound as it weakens
     this.t += dt;
     for (let left = dt; left > 0; left -= 0.004) {

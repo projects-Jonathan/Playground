@@ -15,10 +15,14 @@ Then open http://localhost:8765/hk-disaster-sim/. It has to be served; opening t
 - Click the 3D view to set the target. Drag to move, right-drag to turn and tilt, wheel to zoom (right out
   to the whole territory). The active area, 4 x 3 km, follows the view until something is
   damaged. Explosions and earthquakes can be set anywhere, any number of times; falling blocks and
-  detailed flooding stay within the active area, and only rain asks to move it, which clears the damage.
+  detailed flooding stay within the active area, and only rain and the ball of water ask to move it, which clears the damage.
 - Craters of big explosions are deeper than real ones, for show.
 - Tsunami: click two places in the sea; the wave leaves the line towards the active
   area. An earthquake with its target in the sea sets one off by itself if it is strong and shallow enough.
+- The see-through wall on the line shows the wave at its real height, 1 m to 1 km. It gets lower on its way, a 1 km one to roughly half.
+- God mode (the switch at the top of the panel) swaps the disasters for powers: a ball of water, a nuclear bomb (on the ground
+  or in the air), a meteor (a tsunami too if it hits open sea), a tornado and a laser. For the last two, click the
+  start and then the end. Only the ball of water has to be inside the active area.
 - Until you draw a line, the tsunami starts from one in open water nearby, and the panel says when it arrives.
 - The player at the bottom works like a music player: pause, go back, drag to any moment, play it again (space and the arrow
   keys work too). The past is a recording, up to 220 MB (70 MB on phones; older parts get coarser). New disasters are added at the end.
@@ -44,12 +48,15 @@ This is a visual toy. Do not use it for planning, safety or engineering.
   The damage counts cover the active area.
 - **Bridges:** they can be damaged and drop, one map-sheet piece at a time. Water flows under them.
 - **Flood:** real 2D shallow-water flow, but no drains, pumps, basements, MTR, wind waves, wind or soakage.
-  Buildings are solid and water does not damage them. The sea rises evenly along the coast.
+  Buildings are solid. A rising sea and rain do not damage them; a tsunami or a ball of water does, by depth alone (from 6 m). The sea rises evenly along the coast.
 - **Tsunami:** shallow-water flow over the whole map on the 80 m grid, which sets the sea level around the active area's
   5 m grid (one way only). Sea depths are not in the data: they are guessed from the distance to land (8-28 m). The lift of
   the sea bed in an earthquake uses the average slip of Wells & Coppersmith (1994) in a simple round shape. No breaking waves, so big ones pile up too high in narrow bays.
+  Waves over 30 m are made longer than lower ones, or they would sink away before they arrive.
 - **Explosion:** pressure follows a published open-air TNT formula. No shielding or reflection between
   buildings, no heat, fire or radiation. Building strengths are guesses with random variation.
+- **God mode:** for show. The meteor is much slower than a real one, the bomb is drawn larger than it is, the air burst is a
+  rough factor on the ground formula, and the tornado and laser use made-up strengths.
 - **Earthquake:** each building is one pendulum whose period depends on height, driven by made-up ground
   motion. Strengths are guesses; low coastal land is assumed soft. No landslides or liquefaction.
   Sway is drawn 12x larger by default; damage uses the real value.

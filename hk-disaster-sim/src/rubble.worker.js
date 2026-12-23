@@ -31,6 +31,7 @@ onmessage = async ({ data: m }) => {
   if (m.speed !== undefined) { const was = speed; speed = m.speed; if (!was && speed && sim) wake(); }
   if (m.init) { sim?.free(); setup = m.init; run = m.run; sim = new Rubble(RAPIER, setup); broken = []; postMessage({ ready: true, run }); }
   if (m.reset) { sim?.free(); run = m.reset; sim = new Rubble(RAPIER, setup); broken = []; wake(); }
+  if (m.wind !== undefined && sim) { sim.wind = m.wind; sim.windBase = m.wind?.y ?? 0; wake(); }
   if (m.ground && sim) sim.setGround(m.ground);
   if (m.break && sim) for (const b of m.break) {
     if (b.whole) { sim.removeBuilding(b.i); broken.push(b.i); }

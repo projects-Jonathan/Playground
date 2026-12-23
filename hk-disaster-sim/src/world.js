@@ -1,18 +1,22 @@
 import * as THREE from "three";
 import { BRIDGE, DATA, ROAD_PIXELS, drawRoads, map, readTile, relief, seaWall, unzip } from "./tile.js";
-import { overpressure, blastCapacity, blastLevel, craterDepth } from "./sim/blast.js";
+import { blastCapacity, blastLevel, craterDepth } from "./sim/blast.js";
 import { BANK, bankIndex, period, quakeCapacity, quakeLevel } from "./sim/quake.js";
 
 export const U = { // shared by the terrain and building shaders
   uTarget: { value: new THREE.Vector4(0, 0, 200, 1) }, // x, z, radius, visible
   uRings: { value: new THREE.Vector3(0, 0, 0) },       // blast damage preview radii
-  uShock: { value: new THREE.Vector4(0, 0, 0, 0) },    // x, z, radius, strength
-  uScorch: { value: new THREE.Vector3(0, 0, 0) },      // x, z, radius
+  uShock: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },   // shock fronts: x, z, radius, strength; those in use come first
+  uScorch: { value: Array.from({ length: 16 }, () => new THREE.Vector3()) }, // burnt ground: x, z, radius; likewise
   uQuake: { value: new THREE.Vector4(0, 0, 0, 0) },    // x, z, time, amplitude (m, exaggerated)
   uHome: { value: new THREE.Vector2() },               // where the middle of the map is, x, z
   uWave: { value: Object.assign(new THREE.DataTexture(new Float32Array(2), 1, 1, THREE.RGFormat, THREE.FloatType), { needsUpdate: true }) }, // tsunami: surface, rise of the sea
   uWaveOn: { value: 0 },
   uPits: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, // craters: x, z, radius, height of the ground around
+  uCuts: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },   // trenches: from x, z to x, z
+  uCutR: { value: Array.from({ length: 8 }, () => new THREE.Vector2()) },  // their radius, and how high the ground is there
+  uMelt: { value: Array.from({ length: 3 }, () => new THREE.Vector4()) },   // glowing trenches of lasers: from x, z to x, z
+  uMeltR: { value: Array.from({ length: 3 }, () => new THREE.Vector2()) },  // their radius and glow
   uCover: { value: null },                             // share of road in each 20 m square
 };
 const QUAKE_GLSL = `
@@ -22,7 +26,7 @@ const QUAKE_GLSL = `
     float d=distance(p,uQuake.xy);
     return uQuake.w*(sin(d*.021-uQuake.z*9.)+.5*sin(p.x*.034+uQuake.z*13.)+.4*sin(p.y*.029-uQuake.z*11.));
   }`;
-const HOLLOW = "for(int i=0;i<16;i++) if(uPits[i].z>40.&&distance(vXZ,uPits[i].xy)<uPits[i].z) discard;"; // nothing hangs over a big crater
+const HOLLOW = "for(int i=0;i<16&&uPits[i].z>0.;i++) if(uPits[i].z>40.&&distance(vXZ,uPits[i].xy)<uPits[i].z) discard;"; // nothing hangs over a big crater
 const share = (sh) => Object.assign(sh.uniforms, U);
 
 export async function loadOverview() {
@@ -100,10 +104,11 @@ export async function loadArea(west, south, { tiles, shapes }) {
 }
 
 // Target rings, shock front and scorch on the ground (vW = position), inside and outside the active area
-const MARKS_DECL = `uniform vec4 uTarget; uniform vec3 uRings; uniform vec4 uShock; uniform vec3 uScorch;
+const MARKS_DECL = `uniform vec4 uTarget; uniform vec3 uRings; uniform vec4 uShock[8]; uniform vec3 uScorch[16]; uniform vec4 uMelt[3]; uniform vec2 uMeltR[3];
           float band(float d,float r,float w){return 1.-smoothstep(0.,w,abs(d-r));}`;
-const SCORCH = `float ds=distance(vW.xz,uScorch.xy);
-          col=mix(col,vec3(.07,.065,.06),(1.-smoothstep(uScorch.z*.4,uScorch.z+.01,ds))*.9*step(.1,uScorch.z));`;
+const SCORCH = `float burnt=0.;
+          for(int i=0;i<16&&uScorch[i].z>0.;i++) burnt=max(burnt,1.-smoothstep(uScorch[i].z*.4,uScorch[i].z+.01,distance(vW.xz,uScorch[i].xy)));
+          col=mix(col,vec3(.07,.065,.06),burnt*.9);`;
 const MARKS = `float d=distance(vW.xz,uTarget.xy), px=max(fwidth(d)*1.6,2.);
           vec3 o=outgoingLight;
           if(uTarget.w>0.){
@@ -111,8 +116,9 @@ const MARKS = `float d=distance(vW.xz,uTarget.xy), px=max(fwidth(d)*1.6,2.);
             if(uRings.x>0.) o=mix(o,vec3(1.,.72,.2),band(d,uRings.x,px)*.8);
             if(uRings.y>0.) o=mix(o,vec3(1.,.92,.5),band(d,uRings.y,px)*.65);
           }
-          float sd=distance(vW.xz,uShock.xy);
-          o+=vec3(1.,.93,.8)*uShock.w*band(sd,uShock.z,40.);`;
+          for(int i=0;i<8&&uShock[i].w>0.;i++) o+=vec3(1.,.93,.8)*uShock[i].w*band(distance(vW.xz,uShock[i].xy),uShock[i].z,40.);
+          for(int i=0;i<3&&uMeltR[i].y>0.;i++){ vec2 a=uMelt[i].xy, b=uMelt[i].zw-a, q=vW.xz-a; float f=clamp(dot(q,b)/max(dot(b,b),1.),0.,1.), l=distance(q,b*f)/uMeltR[i].x, back=(1.-f)*length(b);
+            float heat=uMeltR[i].y*(1.-smoothstep(.55,1.7,l))*(.35+.65*exp(-back/260.)); o=mix(o,mix(vec3(.9,.12,.01),vec3(1.9,1.2,.45),heat),min(1.,heat*1.3)); }`;
 // Roads: sharp close by (from the distance to the edge), and the share of road in each 20 m far away
 const ROAD_DECL = "uniform sampler2D uCover; uniform vec2 uHome;";
 const ROAD_COLOUR = "vec3(.31,.32,.335)";
@@ -124,18 +130,38 @@ const road = (field) => `{ vec2 du=dFdx(vW.xz), dv=dFdy(vW.xz); float px=length(
 const LAKE_COLOUR = "vec3(.075,.235,.33)";
 const lake = (field) => `{ vec2 du=dFdx(vW.xz), dv=dFdy(vW.xz); float px=length(abs(du)+abs(dv))*.7+.05, sd=(.502-${field})*15.94;
           col=mix(col,${LAKE_COLOUR},mix(1.-smoothstep(-.5*px,.5*px,sd), min(1.,texture2D(uCover,(vW.xz-uHome+vec2(32000.,24000.))/vec2(64000.,48000.)).b*1.15), smoothstep(3.,9.,sqrt(abs(du.x*dv.y-du.y*dv.x))))); }`;
-// A crater { x, z, r, sea }: how much the ground goes up (or down) at a place. It gets shallow towards the sea, so that it does not break through
-function pitShape({ x, z, r, sea }, fine) {
+// A crater { x, z, r, sea }, or with x1, z1 a trench to there: how much the ground goes up (or down) at a place.
+// It gets shallow towards the sea, so that it does not break through. Craters add up; trenches (see `cut`) do not, as they overlap
+const pitBox = ({ x, z, r, x1 = x, z1 = z }) => [Math.min(x, x1) - r * 2, Math.min(z, z1) - r * 2, Math.max(x, x1) + r * 2, Math.max(z, z1) + r * 2];
+function shoreNear(p) { // distance to the sea, from a small grid
+  const { sea, r, gap = 9 } = p, [x0, z0, x1, z1] = pitBox(p), g = Math.max(8, r / 14), n = Math.ceil((x1 - x0) / g) + 2, m = Math.ceil((z1 - z0) / g) + 2, d = new Float32Array(n * m);
+  if (!sea.length) return () => 1e9;
+  for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) {
+    let q = 1e12;
+    for (let k = 0; k < sea.length; k += 2) q = Math.min(q, (sea[k] - x0 - i * g) ** 2 + (sea[k + 1] - z0 - j * g) ** 2);
+    d[j * n + i] = Math.max(0, Math.sqrt(q) - gap);
+  }
+  return (X, Z) => {
+    const u = Math.max(0, Math.min(n - 1.001, (X - x0) / g)), v = Math.max(0, Math.min(m - 1.001, (Z - z0) / g)), i = u | 0, j = v | 0, a = u - i, b = v - j, k = j * n + i;
+    return (d[k] * (1 - a) + d[k + 1] * a) * (1 - b) + (d[k + n] * (1 - a) + d[k + n + 1] * a) * b;
+  };
+}
+function pitShape(p, fine) {
+  const { x, z, r } = p, shore = (p.shore ??= shoreNear(p));
+  if (p.x1 !== undefined) {
+    const dx = p.x1 - x, dz = p.z1 - z, q = dx * dx + dz * dz || 1;
+    return (X, Z) => {
+      const f = Math.max(0, Math.min(1, ((X - x) * dx + (Z - z) * dz) / q)), u = Math.hypot(X - x - dx * f, Z - z - dz * f) / (r * (1 + 0.06 * Math.sin(X * 0.09) + 0.06 * Math.sin(Z * 0.083)));
+      return u >= 1 ? 0 : -Math.min(r * 1.25 * (1 - u ** 3), shore(X, Z) * 1.1);
+    };
+  }
   const deep = craterDepth(r);
   return (X, Z) => {
     const dx = X - x, dz = Z - z, l = Math.hypot(dx, dz);
     if (l > r * 2) return 0;
     const a = Math.atan2(dz, dx), u = l / (r * (1 + 0.045 * Math.sin(3 * a + x) + 0.03 * Math.sin(7 * a + z) + 0.015 * Math.sin(17 * a))); // not quite round
     if (u >= 1.8) return 0;
-    let off = 1e9;
-    for (let k = 0; k < sea.length; k += 2) { const q = (sea[k] - X) ** 2 + (sea[k + 1] - Z) ** 2; if (q < off) off = q; }
-    off = Math.max(0, Math.sqrt(off) - 9);
-    const lip = 0.09 * r * Math.min(1, off / (0.6 * r));
+    const off = shore(X, Z), lip = 0.09 * r * Math.min(1, off / (0.6 * r));
     if (u >= 1) return lip * (1 - (u - 1) / 0.8) ** 2;
     return lip * u ** 6 - Math.min(deep * (1 - u ** 2.4) + (fine && r > 40 ? deep * 0.018 * Math.sin(u * 26) : 0), off * 1.1);
   };
@@ -181,6 +207,8 @@ const WAVE_GLSL = `uniform highp sampler2D uWave; uniform float uWaveOn; uniform
     for(int y=0;y<2;y++) for(int x=0;x<2;x++){ ivec2 q=i+ivec2(x,y); float k=(x==0?1.-f.x:f.x)*(y==0?1.-f.y:f.y);
       if(k>.002) o+=k*vec3((rise(q+ivec2(1,0))-rise(q-ivec2(1,0)))/160.,(rise(q+ivec2(0,1))-rise(q-ivec2(0,1)))/160.,rise(q)); }
     return o; }`;
+// Damage of a building in water of this depth
+export const drowned = (depth, h) => (depth > 25 && depth > h * 0.35 ? 4 : depth > 12 ? 3 : depth > 6 ? 2 : 0);
 const WIN = "abs(P.x)<1997.&&abs(P.y)<1497."; // inside the detailed area
 // Which 1 km tiles are drawn by Surroundings (or are open sea), so the coarse map leaves them out
 const MASK_GLSL = "uniform sampler2D uMask; bool taken(vec2 p){ return texelFetch(uMask,ivec2(clamp((p+vec2(32000.,24000.))/1000.,vec2(0.),vec2(63.,47.))),0).r>.5; }";
@@ -232,7 +260,7 @@ export class Backdrop {
       this.size[i] = Math.max(h, Math.min(60, Math.hypot(O.tall[i * 7 + 4], O.tall[i * 7 + 5]) / 30)); this.hs[i] = Math.max(3, h);
       this.rnd[i] = Math.max(-2.5, Math.min(2.5, Math.sqrt(-2 * Math.log(u(12.9898))) * Math.cos(6.283 * u(78.233))));
     }
-    this.seaUni = { uPits: U.uPits, uCover: U.uCover, uTime: { value: 0 }, uSun: { value: SUN }, uWave: U.uWave, uWaveOn: U.uWaveOn, uHome: U.uHome };
+    this.seaUni = { uPits: U.uPits, uCuts: U.uCuts, uCutR: U.uCutR, uCover: U.uCover, uTime: { value: 0 }, uSun: { value: SUN }, uWave: U.uWave, uWaveOn: U.uWaveOn, uHome: U.uHome };
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
       uniforms: this.seaUni,
       vertexShader: "varying vec3 vP,vG; varying float vH; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vH=9.; vG=vec3(0.); gl_Position=projectionMatrix*viewMatrix*w; }",
@@ -249,7 +277,7 @@ export class Backdrop {
   showWave(map) {
     const { nx, ny, ground } = this.O;
     if (!this.waves) {
-      const g = gridGeometry({ ...this.O, flags: new Uint8Array(nx * ny) }), low = (i) => ground[i] < 90, q = g.index.array, keep = [];
+      const g = gridGeometry({ ...this.O, flags: new Uint8Array(nx * ny) }), low = (i) => ground[i] < 1200, q = g.index.array, keep = [];
       for (let k = 0; k < q.length; k += 3) if (low(q[k]) || low(q[k + 1]) || low(q[k + 2])) keep.push(k);
       const ix = new Uint32Array(keep.length * 3);
       keep.forEach((k, n) => { ix[n * 3] = q[k]; ix[n * 3 + 1] = q[k + 1]; ix[n * 3 + 2] = q[k + 2]; });
@@ -276,7 +304,14 @@ export class Backdrop {
     const T = this.O.tall, o = this.moving.position, X = o.x - 32000 - b.x, Z = o.z - 24000 - b.z, a = r0 * r0, c = r1 * r1;
     for (let i = 0; i < this.level.length; i++) {
       const dx = T[i * 7] + X, dz = T[i * 7 + 1] + Z, d = dx * dx + dz * dz;
-      if (d >= a && d < c) this.raise(i, blastLevel(overpressure(Math.sqrt(d), b.tonnes), blastCapacity(1, this.hs[i], this.rnd[i])));
+      if (d >= a && d < c) this.raise(i, blastLevel(b.at(Math.sqrt(d)), blastCapacity(1, this.hs[i], this.rnd[i])));
+    }
+  }
+  swept(w) {
+    const T = this.O.tall, o = this.moving.position, X = o.x - 32000, Z = o.z - 24000;
+    for (let i = 0; i < this.level.length; i++) {
+      const d = w.off(T[i * 7] + X, T[i * 7 + 1] + Z);
+      if (d < w.reach) this.raise(i, blastLevel(w.at(d), blastCapacity(1, this.hs[i], this.rnd[i])));
     }
   }
   shaken(Q, part, parts) {
@@ -324,7 +359,7 @@ function tunnelMeshes({ tubes, gates }) {
     share(sh);
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\n varying vec2 vXZ;").replace("#include <begin_vertex>", "#include <begin_vertex>\n vXZ=(modelMatrix*vec4(position,1.)).xz;");
     sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n varying vec2 vXZ; uniform vec4 uPits[16];")
-      .replace("#include <color_fragment>", "#include <color_fragment>\n for(int i=0;i<16;i++) if(uPits[i].z>40.&&distance(vXZ,uPits[i].xy)<uPits[i].z*1.25) discard;");
+      .replace("#include <color_fragment>", "#include <color_fragment>\n for(int i=0;i<16&&uPits[i].z>0.;i++) if(uPits[i].z>40.&&distance(vXZ,uPits[i].xy)<uPits[i].z*1.25) discard;");
   };
   for (const q of tubes) {
     const W = q[0] / 20 + 2, n = (q.length - 1) / 3, at = (i) => [q[1 + i * 3] / 10 - 32000, q[3 + i * 3] / 10 + 3, q[2 + i * 3] / 10 - 24000], e = [];
@@ -484,29 +519,67 @@ export class Surroundings {
       if (p >= 0) B.kids.set(p, [...(B.kids.get(p) ?? []), i]);
       D.set([x, z, base, h, bankIndex(period(B.hs[i]) * Math.exp(0.15 * B.rnd[i])), 0, tint, type, 0, 0, 0, 0, 1, 0, 0, 1], k);
     }
-    for (const e of this.past) e.quake ? this.shaken(t, B, e.quake, true) : this.struck(t, B, e.blast, -1, e.blast.r, true);
+    for (const e of this.past) e.quake ? this.shaken(t, B, e.quake, true) : e.sweep ? this.swept(t, B, e.sweep, true) : e.flood ? this.soaked(t, B, e.flood, true) : this.struck(t, B, e.blast, -1, e.blast.ground, true);
     if (this.quake) this.brace(t, B, this.quake);
     tex.needsUpdate = true;
     return B;
   }
-  dig(pits) { this.pits = pits; for (const t of this.tiles.values()) if (t.ready) this.digTile(t); }
+  dig(pits, fresh) { // fresh: only this one is new
+    const o = this.back.moving.position, b = fresh && pitBox(fresh);
+    this.pits = pits;
+    for (const t of this.tiles.values()) if (t.ready && (!b || (b[2] > t.x + o.x - 510 && b[0] < t.x + o.x + 510 && b[3] > t.z + o.z - 510 && b[1] < t.z + o.z + 510))) this.digTile(t);
+  }
   digTile(t) { // craters in the ground of a tile
-    const o = this.back.moving.position, X = t.x + o.x, Z = t.z + o.z, near = this.pits.filter((p) => Math.abs(p.x - X) < 510 + p.r * 2 && Math.abs(p.z - Z) < 510 + p.r * 2);
+    const o = this.back.moving.position, X = t.x + o.x, Z = t.z + o.z, near = this.pits.filter((p) => { const b = pitBox(p); return b[2] > X - 510 && b[0] < X + 510 && b[3] > Z - 510 && b[1] < Z + 510; });
     if (!near.length && !t.dug) return;
     const g = t.land.geometry, N = g.attributes.normal.data, y = t.y, n = y.length / 4;
     if (!t.dug) { t.y0 = y.slice(); t.n0 = N.array.slice(); t.dug = new Float32Array(n); g.setAttribute("dug", new THREE.BufferAttribute(t.dug, 1)); }
     y.set(t.y0); N.array.set(t.n0); t.dug.fill(0);
     for (const p of near) {
-      const f = pitShape(p);
+      const f = pitShape(p), [x0, z0, x1, z1] = pitBox(p), trench = p.x1 !== undefined;
       for (let i = 0; i < n; i++) {
         const k = i * 4, x = y[k] / 10 + X, z = y[k + 2] / 10 + Z;
-        if (Math.abs(x - p.x) > p.r * 2 + 5 || Math.abs(z - p.z) > p.r * 2 + 5) continue;
-        const d = f(x, z), a = N.array, gx = -a[k] / a[k + 1] + (f(x + 5, z) - f(x - 5, z)) / 10, gz = -a[k + 2] / a[k + 1] + (f(x, z + 5) - f(x, z - 5)) / 10, m = 127 / Math.hypot(gx, 1, gz);
-        y[k + 1] += d * 10; t.dug[i] -= d;
+        if (x < x0 - 5 || x > x1 + 5 || z < z0 - 5 || z > z1 + 5) continue;
+        const d = f(x, z), a = N.array;
+        if (trench && -d <= t.dug[i]) continue; // already that deep
+        const from = trench ? t.n0 : a, gx = -from[k] / from[k + 1] + (f(x + 5, z) - f(x - 5, z)) / 10, gz = -from[k + 2] / from[k + 1] + (f(x, z + 5) - f(x, z - 5)) / 10, m = 127 / Math.hypot(gx, 1, gz);
+        if (trench) { y[k + 1] = t.y0[k + 1] + d * 10; t.dug[i] = -d; } else { y[k + 1] += d * 10; t.dug[i] -= d; }
         a[k] = -gx * m; a[k + 1] = Math.max(1, m); a[k + 2] = -gz * m;
       }
     }
     g.attributes.position.data.needsUpdate = N.needsUpdate = g.attributes.dug.needsUpdate = true;
+  }
+  // Tornado or laser: what lies close to its way since the last time (`done`: to the whole way, for a tile that arrives later)
+  swept(t, B, w, done) {
+    const o = this.back.moving.position, X = t.x + o.x, Z = t.z + o.z, a = done ? undefined : w.px, b = done ? undefined : w.pz;
+    if (w.off(X, Z, a, b) > w.reach + 760) return;
+    for (let i = 0; i < B.n; i++) {
+      const x = B.m[i * 8] + X, z = B.m[i * 8 + 1] + Z, d = Math.max(0, w.off(x, z, a, b) - B.m[i * 8 + 7] * 0.5);
+      if (d > w.reach) continue;
+      if (d < w.cut) { if (B.D[i * 16 + 12] > 0 || B.level[i] < 4) { this.hit(t, B, i, 4, x - w.x, z - w.z, done); B.D[i * 16 + 12] = 0; B.tex.needsUpdate = true; } }
+      else this.hit(t, B, i, blastLevel(w.at(d), blastCapacity(B.m[i * 8 + 4], B.hs[i], B.rnd[i])), w.z - z, x - w.x, done);
+    }
+  }
+  // A tsunami over the whole map: what stands in deep water breaks. map: see Tsunami.picture
+  drown(map, R) {
+    if (!this.past.some((e) => e.flood)) this.past.push({ flood: new Float32Array(map.length / 2).fill(-99) }); // the highest water so far
+    const top = this.past.find((e) => e.flood).flood;
+    for (let i = 0; i < top.length; i++) if (map[i * 2] > top[i]) top[i] = map[i * 2];
+    for (const t of this.tiles.values()) if (t.ready && !this.inside(t, R)) this.soaked(t, t.B, top);
+    const T = this.back.O.tall, { hs } = this.back;
+    for (let i = 0; i < hs.length; i++) { const l = drowned(top[((T[i * 7 + 1] / 80) | 0) * 800 + ((T[i * 7] / 80) | 0)] - T[i * 7 + 2], hs[i]); if (l) this.back.raise(i, l); }
+  }
+  soaked(t, B, top, done) {
+    const X = t.x + 32000, Z = t.z + 24000, { m } = B;
+    for (let i = 0; i < B.n; i++) {
+      const l = drowned(top[Math.min(599, Math.max(0, ((m[i * 8 + 1] + Z) / 80) | 0)) * 800 + Math.min(799, Math.max(0, ((m[i * 8] + X) / 80) | 0))] - m[i * 8 + 2], m[i * 8 + 3]);
+      if (l > B.level[i]) this.hit(t, B, i, l, 0, 0, done);
+    }
+  }
+  startSweep(w) { this.past.push({ sweep: w }); }
+  sweep(w, R, tick) {
+    for (const t of this.tiles.values()) if (t.ready && !this.inside(t, R)) this.swept(t, t.B, w);
+    if (tick) this.back.swept(w);
   }
   isSea(E, N) { // null where no tile is loaded
     const t = this.tiles.get(`${Math.floor(E / 1000)}_${Math.floor(N / 1000)}`);
@@ -539,7 +612,7 @@ export class Surroundings {
     if (D - 900 > r1 || D + 900 < r0) return;
     for (let i = 0; i < B.n; i++) {
       const dx = B.m[i * 8] + X, dz = B.m[i * 8 + 1] + Z, d = Math.hypot(dx, dz);
-      if (d > r0 && d <= r1) this.hit(t, B, i, blastLevel(overpressure(d, b.tonnes), blastCapacity(B.m[i * 8 + 4], B.hs[i], B.rnd[i])), dx, dz, done);
+      if (d > r0 && d <= r1) this.hit(t, B, i, blastLevel(b.at(d), blastCapacity(B.m[i * 8 + 4], B.hs[i], B.rnd[i])), dx, dz, done);
       if (d > r0 && d <= r1 && d < b.pit) { this.hit(t, B, i, 4, dx, dz, done); B.D[i * 16 + 12] = 0; B.tex.needsUpdate = true; }
     }
   }
@@ -557,12 +630,12 @@ export class Surroundings {
   }
   startBlast(b) { this.past.push({ blast: b }); b.told = 0; }
   startQuake(Q) { this.past.push({ quake: Q }); this.quake = Q; for (const t of this.tiles.values()) if (t.ready) this.brace(t, t.B, Q); }
-  simulate(dt, blast, sea, exag, R) {
+  simulate(dt, blasts, sea, exag, R) {
     const u = this.uni, Q = this.quake, all = [...this.tiles.values()].filter((t) => t.ready && !this.inside(t, R));
     u.uClock.value += dt; u.uSea.value = sea; u.uExag.value = exag;
-    if (blast && blast.r > blast.told) { for (const t of all) this.struck(t, t.B, blast, blast.told || -1, blast.r); blast.told = blast.r; }
+    for (const blast of blasts) if (blast.ground > blast.told) { const g = blast.ground; for (const t of all) this.struck(t, t.B, blast, blast.told || -1, g); blast.told = g; }
     this.tick = ((this.tick ?? 0) + 1) % 20; // the far boxes can lag a little
-    if (blast && !(this.tick % 10)) { this.back.struck(blast, blast.farTold ?? 0, blast.r); blast.farTold = blast.r; }
+    blasts.forEach((b, k) => { if (!((this.tick + k * 3) % 10)) { const g = b.ground; this.back.struck(b, b.farTold ?? 0, g); b.farTold = g; } });
     if (Q) {
       this.back.shaken(Q, this.tick, 20);
       u.uBank.value.set(Q.bank.u);
@@ -636,19 +709,21 @@ export class Surroundings {
 
 const SUN = new THREE.Vector3(1600, 2600, 1500).normalize();
 const waterFS = (first, alpha) => `uniform float uTime; uniform vec3 uSun; uniform sampler2D uCoast; uniform float uWaveOn; uniform vec2 uHome; varying vec3 vP,vG; varying float vH;
-  uniform vec4 uPits[16]; uniform sampler2D uCover;
+  uniform vec4 uPits[16]; uniform vec4 uCuts[8]; uniform vec2 uCutR[8]; uniform sampler2D uCover;
   bool inPit(){ // the sea does not show in a crater, unless it stands higher than the ground around it
-    bool hit=false; for(int i=0;i<16;i++) if(uPits[i].z>0.&&vP.y<uPits[i].w&&distance(vP.xz,uPits[i].xy)<uPits[i].z*1.15) hit=true;
+    bool hit=false; for(int i=0;i<16&&uPits[i].z>0.;i++) if(vP.y<uPits[i].w&&distance(vP.xz,uPits[i].xy)<uPits[i].z*1.15) hit=true;
+    for(int i=0;i<8&&uCutR[i].x>0.;i++){ vec2 b=uCuts[i].zw-uCuts[i].xy, q=vP.xz-uCuts[i].xy; if(vP.y<uCutR[i].y&&distance(q,b*clamp(dot(q,b)/max(dot(b,b),1.),0.,1.))<uCutR[i].x*1.2) hit=true; }
     return hit&&texture2D(uCover,(vP.xz-uHome+vec2(32000.,24000.))/vec2(64000.,48000.)).g>.5; }
   void main(){ ${first}
     vec2 p=mod(vP.xz,62831.853); float t=uTime, dist=distance(cameraPosition,vP), far=1./(1.+dist*dist*.0000008);
     vec2 w=vec2(cos(p.x*.11+t*1.3+sin(p.y*.07))+.6*cos(p.x*.23-p.y*.19+t*2.1), cos(p.y*.13-t*1.1+sin(p.x*.06))+.6*cos(p.y*.27+p.x*.17-t*1.8));
-    vec3 n=normalize(vec3(w.x*.035*far-vG.x*14.,1.,w.y*.035*far-vG.y*14.)); // a tsunami is shaded steeper than it is
+    float big=max(1.,vG.z/12.); vec2 slope=vG.xy*14./max(1.,length(vG.xy)*11.); // a tsunami is shaded steeper than it is, but not a huge one
+    vec3 n=normalize(vec3(w.x*.035*far-slope.x,1.,w.y*.035*far-slope.y));
     vec3 v=normalize(cameraPosition-vP);
     float fr=pow(1.-max(dot(n,v),0.),4.), sp=pow(max(dot(reflect(-uSun,n),v),0.),90.);
     float k=1.-exp(-vD*.45);
     vec3 c=mix(vec3(.33,.50,.55),vec3(.05,.22,.34),k);
-    float steep=length(vG.xy), lace=.5+.25*sin(p.x*.09+w.y*1.7+t*.7)+.25*sin(p.y*.11-w.x*1.9);
+    float steep=length(vG.xy)/big, lace=.5+.25*sin(p.x*.09+w.y*1.7+t*.7)+.25*sin(p.y*.11-w.x*1.9);
     c=mix(c,vec3(.20,.50,.56),clamp(vG.z*.11,0.,.75)); c*=1.-clamp(-vG.z*.12,0.,.45);
     c=mix(c,vec3(.45,.57,.66),fr*.6)+sp*.35;
     c=mix(c,vec3(.90,.94,.95),smoothstep(.012,.040,steep*step(0.,vG.z)*(.5+lace))*.85);
@@ -761,13 +836,14 @@ export class Terrain {
   }
 
   crater(p) {
-    const { nx, ny, cell, w, d, flags } = this.R, P = this.geo.attributes.position, f = pitShape(p, true), c0 = (p.x + w / 2) / cell, r0 = (p.z + d / 2) / cell, k = Math.ceil((p.r * 2) / cell);
-    const R0 = Math.max(0, Math.floor(r0) - k), R1 = Math.min(ny - 1, Math.floor(r0) + k), C0 = Math.max(0, Math.floor(c0) - k), C1 = Math.min(nx - 1, Math.floor(c0) + k);
+    const { nx, ny, cell, w, d, flags } = this.R, P = this.geo.attributes.position, f = pitShape(p, true), [x0, z0, x1, z1] = pitBox(p), trench = p.x1 !== undefined;
+    const R0 = Math.max(0, Math.floor((z0 + d / 2) / cell)), R1 = Math.min(ny - 1, Math.floor((z1 + d / 2) / cell)), C0 = Math.max(0, Math.floor((x0 + w / 2) / cell)), C1 = Math.min(nx - 1, Math.floor((x1 + w / 2) / cell));
     if (R0 > R1 || C0 > C1) return;
     for (let r = R0; r <= R1; r++) for (let c = C0; c <= C1; c++) {
       const i = r * nx + c;
       if (flags[i] & 1) continue;
-      this.y[i] += f((c + 0.5) * cell - w / 2, (r + 0.5) * cell - d / 2); P.array[i * 3 + 1] = this.y[i];
+      const dy = f((c + 0.5) * cell - w / 2, (r + 0.5) * cell - d / 2);
+      this.y[i] = trench ? Math.min(this.y[i], this.R.shape[i] + dy) : this.y[i] + dy; P.array[i * 3 + 1] = this.y[i];
     }
     P.needsUpdate = true;
     this.mark();

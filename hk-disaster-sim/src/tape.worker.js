@@ -6,8 +6,9 @@ let tracks = {}, base = {}, bytes = 0, sent = {}, run = 0, cache = new Map(), qu
 
 const short = (v) => (v > 32767 ? 32767 : v < -32768 ? -32768 : Math.round(v));
 const pack = {
-  water(a) { const g = base.ground, o = new Int16Array(a.length); for (let i = 0; i < o.length; i++) o[i] = short((a[i] - g[i]) * 50); return o; },
-  map(a) { const g = base.sea, n = g.length, o = new Int16Array(n * 2); for (let i = 0; i < n; i++) { o[i] = short((a[i * 2] - g[i]) * 50); o[n + i] = short(a[i * 2 + 1] * 100); } return o; },
+  // 5 cm steps, so that 1.6 km fit
+  water(a) { const g = base.ground, o = new Int16Array(a.length); for (let i = 0; i < o.length; i++) o[i] = short((a[i] - g[i]) * 20); return o; },
+  map(a) { const g = base.sea, n = g.length, o = new Int16Array(n * 2); for (let i = 0; i < n; i++) { o[i] = short((a[i * 2] - g[i]) * 20); o[n + i] = short(a[i * 2 + 1] * 100); } return o; },
   b(a) { const n = a.length / 16, o = new Int16Array(n * N); for (let i = 0; i < n; i++) for (let k = 0; k < N; k++) o[k * n + i] = k ? short(a[i * 16 + 3 + k] * SCALE[k]) : a[i * 16 + 3] > 0 ? 1 : 0; return o; },
   blocks: (a) => a, dust: (a) => a, far: (a) => a,
 };
@@ -33,10 +34,10 @@ async function open(name, f) {
   return o;
 }
 const build = { // a, b = the frames before and after, f = how far between them
-  water(a, b, f) { const g = base.ground, o = new Float32Array(a.length); for (let i = 0; i < o.length; i++) o[i] = g[i] + (a[i] < 0 || b[i] < 0 ? (f < 0.5 ? a[i] : b[i]) : a[i] + (b[i] - a[i]) * f) / 50; return o; },
+  water(a, b, f) { const g = base.ground, o = new Float32Array(a.length); for (let i = 0; i < o.length; i++) o[i] = g[i] + (a[i] < 0 || b[i] < 0 ? (f < 0.5 ? a[i] : b[i]) : a[i] + (b[i] - a[i]) * f) / 20; return o; },
   map(a, b, f) {
     const g = base.sea, n = g.length, o = new Float32Array(n * 2), q = (i) => a[i] + (b[i] - a[i]) * f;
-    for (let i = 0; i < n; i++) { o[i * 2] = g[i] + (Math.abs(a[i] - b[i]) > 600 ? a[i] : q(i)) / 50; o[i * 2 + 1] = q(n + i) / 100; }
+    for (let i = 0; i < n; i++) { o[i * 2] = g[i] + (Math.abs(a[i] - b[i]) > 240 ? a[i] : q(i)) / 20; o[i * 2 + 1] = q(n + i) / 100; }
     return o;
   },
   b(a, b, f) { const o = new Float32Array(a.length), n = a.length / N; for (let k = 0; k < N; k++) for (let i = k * n; i < (k + 1) * n; i++) o[i] = (k ? a[i] + (b[i] - a[i]) * f : a[i]) / SCALE[k]; return o; },

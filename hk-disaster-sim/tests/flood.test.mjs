@@ -47,3 +47,13 @@ test("an inland area floods across its rim, and drains again", () => {
   assert.ok(Math.abs(high.surface - 9) < 0.3 && high.wet > 1200, JSON.stringify(high));
   assert.ok(run(9, true).wet < high.wet * 0.1);
 });
+
+test("a ball of water brings its whole volume, and none of it onto the sea or below zero", async () => {
+  const { ballVolume, sunk } = await import("../src/sim/powers.js");
+  const n = 80, z = new Float32Array(n * n).fill(5), f = new Flood(z, new Uint8Array(n * n), n, n, 5, { cells: new Int32Array(0), spill: new Float32Array(0), out: new Int32Array(0) });
+  for (let h = 5; h <= 100; h += 5) f.pour(200, 200, 40, ballVolume(50) * (sunk(50, h) - sunk(50, h - 5)));
+  const all = f.h.reduce((a, v) => a + v, 0) * 25;
+  assert.ok(Math.abs(all / ballVolume(50) - 1) < 0.01, `${all}`);
+  for (let k = 0; k < 200; k++) f.step();
+  assert.ok(f.h.every((v) => Number.isFinite(v) && v >= 0) && f.h[20 * n + 40] > 0);
+});

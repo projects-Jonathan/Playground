@@ -47,6 +47,7 @@ onmessage = ({ data: m }) => {
   if (m.spare) { spare.push(m.spare); if (owed) send(); }
   if (m.speed !== undefined) speed = m.speed;
   if (m.dig) { f.dig(...m.dig); dug = true; send(); }
+  if (m.pour) f.pour(...m.pour);
   if (m.sea !== undefined) f.setSea(m.sea);
   if (m.rain) f.setRain(...m.rain);
   if (m.reset) { run = m.reset; f.reset(); send(); }
