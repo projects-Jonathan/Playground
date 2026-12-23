@@ -274,21 +274,43 @@ export class Effects {
     }
     if (this.age >= 0) {
       this.age += dt;
-      const u = this.age / this.slow, [x, y, z] = this.o;
+      if (this.age / this.slow > 1.4) this.age = -1;
+      this.pose(this);
+    }
+  }
+  // The fireball at a moment (age below 0: there is none)
+  pose({ age, slow, R, o }) {
+    if (age < 0) this.ball.visible = this.flash.visible = false, this.light.intensity = 0;
+    else {
+      const u = age / slow, [x, y, z] = o;
       this.funi.uAge.value = u;
-      this.ball.position.set(x, y + this.R * (0.35 + 0.55 * u), z);
-      this.ball.scale.setScalar(this.R * (1 - Math.exp(-u * 14)) * (1 + 0.15 * u));
+      this.ball.position.set(x, y + R * (0.35 + 0.55 * u), z);
+      this.ball.scale.setScalar(R * (1 - Math.exp(-u * 14)) * (1 + 0.15 * u));
       this.ball.visible = u < 1.4;
-      this.light.position.set(x, y + this.R * 1.5, z);
-      this.light.intensity = u < 1.4 ? 26 * Math.pow(this.R, 1.25) * Math.exp(-u * 3.2) : 0;
-      this.flash.position.copy(this.ball.position); this.flash.scale.setScalar(this.R * 3.6);
+      this.light.position.set(x, y + R * 1.5, z);
+      this.light.intensity = u < 1.4 ? 26 * Math.pow(R, 1.25) * Math.exp(-u * 3.2) : 0;
+      this.flash.position.copy(this.ball.position); this.flash.scale.setScalar(R * 3.6);
       this.flash.material.uniforms.uA.value = 1.1 * Math.exp(-u * 11); this.flash.visible = u < 0.5;
-      if (u > 1.4) this.age = -1;
     }
   }
 
+  // Smoke for the recording: x, y, z, size, alpha, shade, heat of each puff
+  smoke() {
+    const o = new Float32Array(MAX * 7), { pos, look } = this;
+    for (let i = 0; i < MAX; i++) if (look[i * 4 + 1] > 0) { o[i * 7] = pos[i * 3]; o[i * 7 + 1] = pos[i * 3 + 1]; o[i * 7 + 2] = pos[i * 3 + 2]; for (let k = 0; k < 4; k++) o[i * 7 + 3 + k] = look[i * 4 + k]; }
+    return o;
+  }
+  showSmoke(o) { // null: none. Draws into copies, so that the live smoke is kept
+    const g = this.dust.geometry.attributes, p = (this.oldPos ??= new Float32Array(MAX * 3)), l = (this.oldLook ??= new Float32Array(MAX * 4));
+    if (!o) l.fill(0);
+    else for (let i = 0; i < MAX; i++) { for (let k = 0; k < 3; k++) p[i * 3 + k] = o[i * 7 + k]; for (let k = 0; k < 4; k++) l[i * 4 + k] = o[i * 7 + 3 + k]; }
+    g.position.array = p; g.look.array = l; g.position.needsUpdate = g.look.needsUpdate = true;
+  }
+  showLive() { const g = this.dust.geometry.attributes; g.position.array = this.pos; g.look.array = this.look; g.position.needsUpdate = g.look.needsUpdate = true; this.pose(this); }
+
   reset() {
     this.meta.fill(0); this.look.fill(0); this.live = 0; this.age = -1;
+    this.dust.geometry.attributes.position.array = this.pos; this.dust.geometry.attributes.look.array = this.look;
     this.dust.geometry.attributes.look.needsUpdate = true;
     this.ball.visible = this.dome.visible = false; this.flash.visible = false; this.light.intensity = 0; this.spent = 0; this.shards.reset();
   }

@@ -20,11 +20,65 @@ function closest(sea, nx, ny, want) {
   return { from, steps };
 }
 
+// How deep the sea is. That is not in the data: it is guessed from the distance to land.
+function depths(ground, nx, ny, cell) {
+  const water = Uint8Array.from(ground, (v) => (v < 0 ? 1 : 0)), off = closest(water, nx, ny, 0).steps, z = Float32Array.from(ground);
+  for (let i = 0; i < z.length; i++) if (water[i]) z[i] = -(8 + 20 * (1 - Math.exp((-off[i] * cell) / 3500)));
+  return { water, off, z };
+}
+
+// How long a wave needs from any place in the sea to an area (x0, y0, x1, y1 in metres from the north-west corner)
+export class Crossing {
+  constructor(ground, nx, ny, cell, [x0, y0, x1, y1]) {
+    const { water, off, z } = depths(ground, nx, ny, cell), time = new Float32Array(nx * ny).fill(Infinity), via = new Int32Array(nx * ny).fill(-1), todo = [];
+    Object.assign(this, { nx, ny, cell, water, off, time, via });
+    const start = (i) => { time[i] = 0; (todo[0] ??= []).push(i); };
+    let best = -1, near = Infinity;
+    for (let i = 0; i < water.length; i++) if (water[i]) {
+      const x = (i % nx + 0.5) * cell, y = (((i / nx) | 0) + 0.5) * cell, d = Math.hypot(x - (x0 + x1) / 2, y - (y0 + y1) / 2);
+      if (x > x0 && x < x1 && y > y0 && y < y1 && off[i] > 1) start(i);
+      else if (d < near && off[i] > 2) { near = d; best = i; }
+    }
+    if (!todo.length && best >= 0) start(best); // no sea in the area: the closest there is
+    for (let s = 0; s < todo.length; s++) for (const i of todo[s] ?? []) { // one list per second
+      if (Math.floor(time[i]) < s) continue;
+      const c = i % nx, r = (i / nx) | 0;
+      for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) {
+        const j = i + a * nx + b;
+        if ((!a && !b) || c + b < 0 || c + b >= nx || r + a < 0 || r + a >= ny || !water[j]) continue;
+        const t = time[i] + (cell * Math.hypot(a, b)) / Math.sqrt(-G * z[j]);
+        if (t < time[j]) { time[j] = t; via[j] = i; (todo[Math.floor(t)] ??= []).push(j); }
+      }
+    }
+  }
+  at(x, y) { const c = Math.floor(x / this.cell), r = Math.floor(y / this.cell); return c < 0 || r < 0 || c >= this.nx || r >= this.ny ? Infinity : this.time[r * this.nx + c]; }
+  from([x0, y0, x1, y1]) { // seconds until a wave from this line arrives
+    let t = Infinity;
+    for (let k = 0; k <= 40; k++) t = Math.min(t, this.at(x0 + ((x1 - x0) * k) / 40, y0 + ((y1 - y0) * k) / 40));
+    return Math.max(0, t * 0.85 - 100); // the front of the wave runs ahead of its crest, and a high wave is faster (tests/tsunami.test.mjs)
+  }
+  line() { // a good line close by: in open water, across the way to the area
+    const { nx, ny, cell, time, off, via, water } = this;
+    let best = -1, top = -1;
+    for (let i = 0; i < time.length; i++) {
+      const t = time[i];
+      if (t === Infinity) continue;
+      const s = Math.min(off[i], 30) - Math.max(0, 200 - t) * 0.3 - Math.max(0, t - 380) * 0.2 - 0.01 * Math.abs(t - 280);
+      if (best < 0 || s > top) { top = s; best = i; }
+    }
+    if (best < 0) return null;
+    let j = best;
+    for (let k = 0; k < 22 && via[j] >= 0; k++) j = via[j];
+    const c = best % nx, r = (best / nx) | 0, l = Math.hypot(j % nx - c, ((j / nx) | 0) - r) || 1, dx = (j % nx - c) / l, dy = (((j / nx) | 0) - r) / l;
+    const end = (s) => { let k = 0; while (k < 32) { const x = Math.round(c - dy * s * (k + 1)), y = Math.round(r + dx * s * (k + 1)); if (x < 0 || y < 0 || x >= nx || y >= ny || !water[y * nx + x]) break; k++; } return [(c + 0.5 - dy * s * k) * cell, (r + 0.5 + dx * s * k) * cell]; };
+    return { line: [...end(1), ...end(-1)], go: [dx, dy] };
+  }
+}
+
 export class Tsunami extends Flood {
-  // ground: 800 x 600 cells, below 0 = sea. The depth of the sea is not in the data: it is guessed from the distance to land.
+  // ground: 800 x 600 cells, below 0 = sea
   constructor(ground, nx, ny, cell, level) {
-    const water = Uint8Array.from(ground, (v) => (v < 0 ? 1 : 0)), off = closest(water, nx, ny, 0).steps, z = Float32Array.from(ground);
-    for (let i = 0; i < z.length; i++) if (water[i]) z[i] = -(8 + 20 * (1 - Math.exp((-off[i] * cell) / 3500)));
+    const { water, z } = depths(ground, nx, ny, cell);
     super(z, new Uint8Array(nx * ny), nx, ny, cell);
     this.water = water; this.near = closest(water, nx, ny, 1).from;
     this.base = level; this.th = 0.86; this.n2 = 0.025 ** 2;

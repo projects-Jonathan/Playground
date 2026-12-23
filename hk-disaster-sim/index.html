@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>HK Disaster Sim</title>
 <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 <link rel="stylesheet" href="src/style.css">
@@ -13,6 +13,7 @@
 <div id="load" role="status">Loading map…</div>
 
 <section id="panel" aria-label="Controls">
+  <button id="grab" aria-label="Show or hide the controls" aria-expanded="true"></button>
   <header>
     <a class="round" href="../index.html" aria-label="All tools" title="All tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></a>
     <h1>HK Disaster Sim</h1>
@@ -44,7 +45,7 @@
   <div data-for="wave">
     <label class="hero" for="wave"><span>Wave height at the line</span><output id="o-wave"></output><em id="w-wave"></em></label>
     <input id="wave" class="big" type="range" min="1" max="30" step="1" value="10">
-    <p class="hint">Click two places in the sea to draw the line it starts from. It heads for the area you are looking at, without any shaking.</p>
+    <p class="hint">The orange line is where it starts. Click two places in the sea to draw your own; the wave then heads for this area. There is no shaking.</p>
     <p class="hint now" id="line" role="status"></p>
   </div>
   <div data-for="blast">
@@ -76,6 +77,17 @@
   <div id="extra" aria-live="off"></div>
 </section>
 
+<section id="player" aria-label="Playback" hidden>
+  <div class="keys">
+    <button id="first" class="round" aria-label="Back to the start" title="Back to the start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v14M19 5.5v13L9 12z"/></svg></button>
+    <button id="back5" class="round" aria-label="Back 5 seconds" title="Back 5 seconds (left arrow)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v12l-7.5-6zM11 6v12l-7.5-6z"/></svg></button>
+    <button id="play" class="round" aria-label="Pause" title="Play or pause (space)"><svg viewBox="0 0 24 24" aria-hidden="true" class="p1"><path d="M8 5l11 7-11 7z"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" class="p2"><path d="M8 5v14M16 5v14"/></svg></button>
+    <button id="fwd5" class="round" aria-label="Forward 5 seconds" title="Forward 5 seconds (right arrow)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12l7.5-6zM13 6v12l7.5-6z"/></svg></button>
+    <button id="live" title="To the latest moment">Latest</button>
+  </div>
+  <div class="track"><span id="now">0:00</span><input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position"><span id="total">0:00</span></div>
+</section>
+
 <div id="offer" hidden>To aim here, the active area has to move, which clears the damage. <button class="primary">Move it here</button></div>
 
 <footer>Map data © the Government of the Hong Kong SAR (Lands Department, Transport Department), via DATA.GOV.HK and the CSDI Portal; processed for this app. <span id="fps"></span></footer>
@@ -85,12 +97,14 @@
   <p>This is a visual toy built on real map data. Do not use it for planning, safety or engineering.</p>
   <ul>
     <li><b>Map:</b> close by, buildings and bridges have their real shapes from the government's 3D map, simplified to within about 10 to 20 cm. Beyond about 1.8 km, buildings are plain blocks. Most sheds and canopies have no 3D model; they stay blocks, some with an estimated height. The ground is on a 5 m grid. Bridge cables, railways and trees are missing, and the airport's third runway is levelled because it was surveyed during construction.</li>
+    <li><b>Water:</b> rivers level with the sea belong to the sea and flood with it. Reservoirs, ponds and streams higher up are only drawn on the ground: they have no depth, do not overflow and their dams do not break.</li>
     <li><b>Roads:</b> the lines are from the government's road network, but their widths are estimates. Where a road meets a bridge or a tunnel, the ground is shaped into a ramp. The depth of tunnels is estimated too, and they are not damaged or flooded. Footbridges can end in the air where there are stairs or a lift.</li>
     <li><b>Active area:</b> falling rubble, craters and flowing water exist only in a 4 × 3 km area. Around it, buildings are still damaged by explosions and earthquakes, but collapse in a simpler way, and the sea rises as a flat sheet. Land across the border is not in the data and shows as sea.</li>
     <li><b>Flood:</b> real 2D shallow-water flow on a 5 m grid, but no drains, pumps, basements, MTR tunnels, wind waves, wind or soaking into the ground. Buildings are solid and water does not damage them. The harbour rises evenly.</li>
     <li><b>Tsunami:</b> the wave crosses the whole map on an 80 m grid, then floods the active area on the 5 m grid. The map has no sea depths, so they are guessed from the distance to land (8 to 28 m). An earthquake in the sea sets one off if it is strong and shallow enough; the lift of the sea bed comes from a published formula, but its shape is simplified. Water is shaded steeper than it is, so that waves can be seen from afar. Waves do not break or lose height that way, so big ones pile up too high in narrow bays. Water does not damage buildings or carry anything away.</li>
     <li><b>Explosion:</b> pressure follows a published open-air TNT formula, so it does fall off properly with distance. Buildings do not shield or reflect the blast, and there is no fire, radiation or heat damage. Building strengths are guesses with random variation.</li>
     <li><b>Earthquake:</b> each building sways as a single pendulum with a period set by its height. The ground motion is synthetic. Strengths are guesses, low coastal land is assumed to be soft, and landslides and liquefaction are left out.</li>
+    <li><b>Going back:</b> what you see is recorded about 5 to 10 times a second and played back. A long recording gets coarser to save memory. The simulation itself cannot run backwards, so a new disaster is always added at the latest moment.</li>
     <li><b>Collapse:</b> destroyed buildings break into solid blocks moved by a physics engine: they fall, collide, shatter, pile up and can damage neighbours. But a real building fails through its beams, columns and joints, which are not modelled. About 2,000 blocks can exist at once; past that, and for sheds, a simple squash animation is used. Settled rubble is locked in place and does not block flood water.</li>
   </ul>
   <form method="dialog"><button class="primary">Close</button></form>

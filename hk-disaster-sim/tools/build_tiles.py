@@ -1,6 +1,6 @@
 """Turn the raw data into 1 km map tiles covering all of Hong Kong -> data/.
 
-  python tools/build_tiles.py
+  python tools/build_tiles.py [1]    # 1: one block at a time, for a computer short of memory
 
 tiles/<E>_<N>.tile  gzip of: uint32 json length, json (padded to 4 bytes) with b = buildings, r = roads on the
                     ground (width, then points, delta coded, dm),
@@ -8,6 +8,7 @@ tiles/<E>_<N>.tile  gzip of: uint32 json length, json (padded to 4 bytes) with b
                     50 m into the sea, for the drawing to cut it off along the coastline),
                     200 x 200 uint8 flags: bit0 sea, bit1 blocked by a building,
                     400 x 400 uint8 distance to the coastline, if the json has "c" (see coast.py),
+                    the same for lakes and streams on the ground, if it has "w" (128 and up = water),
                     then the shapes of the tile's bridges (type 3), if any (see simplify.mjs)
 shapes/<E>_<N>.shape  the real shapes of the buildings with "m" in that tile (see simplify.mjs)
                     <E>_<N> is the tile's south-west corner in km, HK1980 Grid
@@ -15,7 +16,7 @@ overview.bin        gzip of: 800 x 600 int16 heights in dm on an 80 m grid (sea 
                     every solid building and long bridge as a box, biggest first, one field after the other (uint16): east, south
                     (m), base + 100 m, height, width, depth (dm), angle (1/10000 rad)
 roads.bin           gzip of: uint32 json length, json with the tunnels and their entrances, then 3200 x 2400 x 2 uint8:
-                    share of road and share of land in each 20 m square
+                    share of road and share of land in each 20 m square, then 3200 x 2400 uint8: share of lakes and streams
 index.json          tiles that exist, counts, and a version number for the addresses of the files
 """
 import gzip, json, math, pickle, shutil, sys, tempfile, time
@@ -24,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
-import coast, roads, shapes
+import coast, roads, shapes, water
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW, OUT = ROOT / "data-raw", ROOT / "data"
@@ -171,6 +172,8 @@ def block(args):
     raw[old_sea] = 0
     z = street_level(raw, sea, blds, west, north, newer_ground(west, north, sea.shape), old_sea)
     line = coast.Coast(west, north - z.shape[0] * CELL, west + z.shape[1] * CELL, north)
+    for lvl, rings in line.water.flat:  # still water is level
+        z[water.draw([rings], west, north, z.shape, CELL) & ~sea] = lvl
     paint, carries, doors = roads.lay(z, sea, west, north, crossings, shapes.load)
     info = roads.lay.stats if paint else {}
     lanes = {}
@@ -282,11 +285,14 @@ def block(args):
             edge = line.field(X0, Y1)
             if edge.any() and edge.min() < 255:
                 out["c"] = 1
+            lake = line.lakes(X0, Y1)
+            if lake.any():
+                out["w"] = 1
             js = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
             js += b" " * (-len(js) % 4)
             body = (np.uint32(len(js)).tobytes() + js
                     + np.round(g * 10).clip(-32768, 32767).astype("<i2").tobytes() + flags.tobytes()
-                    + (edge.tobytes() if "c" in out else b""))
+                    + (edge.tobytes() if "c" in out else b"") + (lake.tobytes() if "w" in out else b""))
             name = f"{800 + i}_{847 - j}"
             if decks:
                 with tempfile.TemporaryDirectory() as d:
@@ -346,7 +352,7 @@ if __name__ == "__main__":
             x0, y0, x1, y1 = extent(tx, ty)
             jobs.append((tx, ty, *([f for f, a, b in some if a[0] < x1 and b[0] > x0 and a[1] < y1 and b[1] > y0] for some in (sheets, crossings))))
     # memory is the limit: the buildings wait on disk, two blocks at a time, each in a fresh process
-    with tempfile.TemporaryDirectory(dir=RAW) as tmp, Pool(2, maxtasksperchild=1) as pool:
+    with tempfile.TemporaryDirectory(dir=RAW) as tmp, Pool(int(sys.argv[1]) if len(sys.argv) > 1 else 2, maxtasksperchild=1) as pool:
         pages = [(p, tmp) for p in sorted((RAW / "buildings-hk").glob("page*.json"))]
         print(sum(pool.imap(sort_page, pages)), "buildings", flush=True)
         shaped = []
@@ -381,9 +387,12 @@ if __name__ == "__main__":
     np.add.at(cover, (((N0 - net.p[m, 1]) / 20).astype(int).clip(0, 2399), ((net.p[m, 0] - W0) / 20).astype(int).clip(0, 3199)), net.width[net.line[m]] * roads.STEP / 400)
     shore = np.load(RAW / "hk_land.npy", mmap_mode="r")[:9600, :12800].reshape(2400, 4, 3200, 4).mean((1, 3))
     shore = (shore * 255).astype(np.uint8)
+    use = np.load(RAW / "water_use.npz")["low"]
+    lakes = np.concatenate([water.draw([r for (_, r), low in zip(water.load(), use) if not low], W0, N0 - y * 20, (600, 3200 * 4), 5).reshape(150, 4, 3200, 4).mean((1, 3)) for y in range(0, 2400, 150)])
+    lakes = (lakes * 255).astype(np.uint8)
     js = json.dumps(dict(tubes=tubes, gates=gates), separators=(",", ":")).encode()
     js += b" " * (-len(js) % 4)
-    (OUT / "roads.bin").write_bytes(gzip.compress(np.uint32(len(js)).tobytes() + js + np.stack([(cover.clip(0, 1) * 255).astype(np.uint8), shore], 2).tobytes(), 9))
+    (OUT / "roads.bin").write_bytes(gzip.compress(np.uint32(len(js)).tobytes() + js + np.stack([(cover.clip(0, 1) * 255).astype(np.uint8), shore], 2).tobytes() + lakes.tobytes(), 9))
     far = np.array(tall, float)
     size = np.maximum(far[:, 3], np.minimum(60, np.hypot(far[:, 4], far[:, 5]) / 30))  # as in tile.worker.js
     far = np.round((far[np.argsort(-size)] + [0, 0, 100, 0, 0, 0, 0]) * [1, 1, 10, 10, 10, 10, 10000]).clip(0, 65535).astype("<u2")

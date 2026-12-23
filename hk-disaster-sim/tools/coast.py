@@ -1,5 +1,5 @@
 """Land and sea on the 5 m grid from the current 1:5,000 map -> data-raw/hk_land.npy (True = land),
-and the coastline itself -> data-raw/coast_lines.npz.
+and the coastline itself -> data-raw/coast_lines.npz. Run water.py first: tidal rivers count as sea.
 
 The 5 m terrain model shows bridges as land and is older than the airport's third runway. The coastline
 is hk_terrestrial.geojson from github.com/aknopla/hk-terrestrial-geojson, which joins the land polygons of
@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+import water
 
 RAW = Path(__file__).resolve().parent.parent / "data-raw"
 W0, N0, NX, NY, CELL, SS = 800000, 848000, 12800, 9600, 5, 2
@@ -37,7 +38,7 @@ class Coast:
         d = np.load(RAW / "coast_lines.npz")
         rings = np.split(d["p"], d["first"][1:-1])
         self.rings = [r for r in rings if r[:, 0].max() > west and r[:, 0].min() < east and r[:, 1].max() > south and r[:, 1].min() < north]
-        self.old = np.load(RAW / "hk_sea.npy", mmap_mode="r")
+        self.water = water.Water(west, south, east, north)
 
     def field(self, x0, y1):
         """400 x 400 pixels of 2.5 m: 128 on the coastline, 16 a metre, more on land. For the 1 km tile with this north-west corner."""
@@ -53,12 +54,14 @@ class Coast:
             if len(q) > 2:
                 dr.polygon(q.ravel().tolist(), fill=1)
         land = np.asarray(im) > 0
-        if x0 >= 836000 and y1 > 826000:  # water that the map counts as land, see below
-            r, c = int((N0 - y1) / CELL) - 3, int((x0 - W0) / CELL) - 3
-            i, j = np.arange(r, r + 207).clip(0, NY - 1), np.arange(c, c + 207).clip(0, NX - 1)
-            g = nd.gaussian_filter(self.old[i][:, j].astype(np.float32), 0.8)
-            y, x = np.mgrid[:S, :S]
-            land = land & (nd.map_coordinates(g, [(y - M + 0.5) / 5 + 2.5, (x - M + 0.5) / 5 + 2.5], order=1, mode="nearest") < 0.5)
+        land = land & ~water.draw(self.water.low, x0 - M, y1 + M, (S, S), 1)
+        return self.distance(land)
+
+    def lakes(self, x0, y1):
+        """The same for water on the ground: more than 128 in the water."""
+        return self.distance(water.draw(self.water.high, x0 - 12, y1 + 12, (1024, 1024), 1))
+
+    def distance(self, land, M=12):
         if land.all() or not land.any():
             return np.full((400, 400), 255 if land.all() else 0, np.uint8)
         d = nd.distance_transform_edt(land) - nd.distance_transform_edt(~land)
@@ -83,8 +86,5 @@ if __name__ == "__main__":
             if q[:, 1].max() > 0 and q[:, 1].min() < H * SS:
                 dr.polygon(q.ravel().tolist(), fill=1)
         land[top:top + H] = np.asarray(im).reshape(H, SS, NX, SS).sum((1, 3)) * 2 >= SS * SS
-    # that map counts Plover Cove reservoir and the Shing Mun river as land: keep them as water
-    old, r, c = np.load(RAW / "hk_sea.npy", mmap_mode="r"), int((N0 - 826000) / CELL), int((836000 - W0) / CELL)
-    land[:r, c:] &= ~old[:r, c:]
-    np.save(RAW / "hk_land.npy", land)
+    np.save(RAW / "hk_land.npy", water.sort_out(land))  # that map counts rivers and Plover Cove reservoir as land
     print(f"land {land.sum() * CELL * CELL / 1e6:.1f} km2")

@@ -28,7 +28,9 @@ export async function loadOverview() {
   map.version = index.v;
   const [buf, ways] = await Promise.all([unzip("overview.bin"), unzip("roads.bin")]);
   const len = new Uint32Array(ways, 0, 1)[0], tunnels = JSON.parse(new TextDecoder().decode(new Uint8Array(ways, 4, len)));
-  const cover = new THREE.DataTexture(new Uint8Array(ways, 4 + len), 3200, 2400, THREE.RGFormat);
+  const M = 3200 * 2400, rg = new Uint8Array(ways, 4 + len, M * 2), lk = new Uint8Array(ways, 4 + len + M * 2), all = new Uint8Array(M * 4);
+  for (let i = 0; i < M; i++) { all[i * 4] = rg[i * 2]; all[i * 4 + 1] = rg[i * 2 + 1]; all[i * 4 + 2] = lk[i]; }
+  const cover = new THREE.DataTexture(all, 3200, 2400);
   Object.assign(cover, { magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true, anisotropy: 4, needsUpdate: true });
   U.uCover.value = cover;
   const nx = 800, ny = 600, n = nx * ny, dm = new Int16Array(buf, 0, n), ground = new Float32Array(n), flags = new Uint8Array(n);
@@ -70,17 +72,17 @@ export function rim(R, O) {
 // The detailed area: 4 x 3 km, put together from 1 km tiles. Corner in HK1980 Grid metres.
 export async function loadArea(west, south, { tiles, shapes }) {
   const nx = 800, ny = 600, cell = 5, n = nx * ny, T = 200;
-  const ground = new Float32Array(n).fill(-8), flags = new Uint8Array(n).fill(1), blds = [], P = ROAD_PIXELS, roads = new Uint8Array(P * 4 * P * 3), coast = new Uint8Array(P * 4 * P * 3), shape = new Float32Array(n).fill(-8), quay = [];
+  const ground = new Float32Array(n).fill(-8), flags = new Uint8Array(n).fill(1), blds = [], P = ROAD_PIXELS, roads = new Uint8Array(P * 4 * P * 3), coast = new Uint8Array(P * 4 * P * 3), lakes = new Uint8Array(P * 4 * P * 3), shape = new Float32Array(n).fill(-8), quay = [];
   const jobs = [];
   for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) {
     const id = `${west / 1000 + i}_${south / 1000 + 2 - j}`;
     if (tiles.has(id)) jobs.push(readTile(id, shapes.has(id)).then((b) => [i, j, b]));
   }
-  for (const [i, j, { list, roads: ways, dm, flags: fl, coast: co, shore }] of await Promise.all(jobs)) {
+  for (const [i, j, { list, roads: ways, dm, flags: fl, coast: co, lakes: lk, shore }] of await Promise.all(jobs)) {
     const first = blds.length;
     drawRoads(ways, roads, (j * P * 4 + i) * P, P * 4, 1);
     for (let r = 0; r < T; r++) for (let c = 0; c < T; c++) { const k = (j * T + r) * nx + i * T + c; shape[k] = dm[r * T + c] / 10; flags[k] = fl[r * T + c]; ground[k] = flags[k] & 1 ? -8 : shape[k]; }
-    for (let r = 0; r < P; r++) coast.set(co.subarray(r * P, r * P + P), ((j * P + r) * 4 + i) * P);
+    for (let r = 0; r < P; r++) { coast.set(co.subarray(r * P, r * P + P), ((j * P + r) * 4 + i) * P); if (lk) lakes.set(lk.subarray(r * P, r * P + P), ((j * P + r) * 4 + i) * P); }
     if (shore) { const q = seaWall(co, dm); for (let k = 0; k < q.length; k += 3) quay.push(q[k] / 10 + i * 1000 - 2000, q[k + 2] / 10, q[k + 1] / 10 + j * 1000 - 1500); }
     for (const b of list) {
       for (const q of b.r) { // undo delta coding; decimetres from the area's north-west corner
@@ -92,7 +94,7 @@ export async function loadArea(west, south, { tiles, shapes }) {
       blds.push(b);
     }
   }
-  return { west, south, nx, ny, cell, ground, flags, blds, roads, coast, shape, quay, w: nx * cell, d: ny * cell };
+  return { west, south, nx, ny, cell, ground, flags, blds, roads, coast, lakes, shape, quay, w: nx * cell, d: ny * cell };
 }
 
 // Target rings, shock front and scorch on the ground (vW = position), inside and outside the active area
@@ -116,6 +118,10 @@ const COVER = "min(1.,texture2D(uCover,(vW.xz-uHome+vec2(32000.,24000.))/vec2(64
 const road = (field) => `{ vec2 du=dFdx(vW.xz), dv=dFdy(vW.xz); float px=length(abs(du)+abs(dv))*.7+.05, sd=(.502-${field})*15.94;
           float r=mix(1.-smoothstep(-.5*px,.5*px,sd), ${COVER}, smoothstep(3.,9.,sqrt(abs(du.x*dv.y-du.y*dv.x))));
           col=mix(col,${ROAD_COLOUR},r*.92*smoothstep(-1.,1.5,vW.y)); }`;
+// Lakes, ponds and streams on the ground, likewise
+const LAKE_COLOUR = "vec3(.075,.235,.33)";
+const lake = (field) => `{ vec2 du=dFdx(vW.xz), dv=dFdy(vW.xz); float px=length(abs(du)+abs(dv))*.7+.05, sd=(.502-${field})*15.94;
+          col=mix(col,${LAKE_COLOUR},mix(1.-smoothstep(-.5*px,.5*px,sd), min(1.,texture2D(uCover,(vW.xz-uHome+vec2(32000.,24000.))/vec2(64000.,48000.)).b*1.15), smoothstep(3.,9.,sqrt(abs(du.x*dv.y-du.y*dv.x))))); }`;
 // The colour of the ground: grey in town, green on the hills with darker gullies, lighter ridges and bare steep slopes.
 // y = height, up = how level it is, curv = hollow (below 0) or ridge, p = place on the map, px = metres in a pixel
 const LAND = `
@@ -172,7 +178,7 @@ export class Backdrop {
       sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO; ${ROAD_DECL} ${MASK_GLSL} ${LAND}`)
         .replace("#include <color_fragment>", `vec2 P=vW.xz; if(${WIN}||taken(vO)||texture2D(uCover,(vO+vec2(32000.,24000.))/vec2(64000.,48000.)).g<.5) discard;
           diffuseColor.rgb=landColour(vW.y,vUp,0.,vO,40.);
-          diffuseColor.rgb=mix(diffuseColor.rgb,${ROAD_COLOUR},${COVER}*.92);`)
+          diffuseColor.rgb=mix(mix(diffuseColor.rgb,${LAKE_COLOUR},min(1.,texture2D(uCover,(vO+vec2(32000.,24000.))/vec2(64000.,48000.)).b*1.15)),${ROAD_COLOUR},${COVER}*.92);`)
         .replace("#include <opaque_fragment>", "if(!gl_FrontFacing) outgoingLight=diffuseColor.rgb*.95;\n#include <opaque_fragment>");
     };
     const land = new THREE.Mesh(g, mat);
@@ -233,15 +239,13 @@ export class Backdrop {
       this.waves.frustumCulled = false;
       this.moving.add(this.waves);
     }
-    const old = this.waveTex.image.data === map ? null : this.waveTex.image.data;
     this.waveTex.image.data = map; this.waveTex.needsUpdate = true;
     U.uWave.value = this.waveTex; U.uWaveOn.value = 1; this.waves.visible = true;
-    return old; // can be filled again
   }
   hideWave() { U.uWaveOn.value = 0; if (this.waves) this.waves.visible = false; }
   // Damage of the far boxes: only a colour, and lower when collapsed
   at(i, e) { const o = this.moving.position; return [this.O.tall[i * 7] - 32000 + o.x - e.x, this.O.tall[i * 7 + 1] - 24000 + o.z - e.z]; }
-  raise(i, l) { if (l > this.level[i]) { this.level[i] = l; this.levels.needsUpdate = true; } }
+  raise(i, l) { if (l > this.level[i]) { this.level[i] = l; this.fresh = true; this.levels.needsUpdate = true; } }
   struck(b, r0, r1) {
     const T = this.O.tall, o = this.moving.position, X = o.x - 32000 - b.x, Z = o.z - 24000 - b.z, a = r0 * r0, c = r1 * r1;
     for (let i = 0; i < this.level.length; i++) {
@@ -378,6 +382,7 @@ export class Surroundings {
           vec4 rl=texture2D(uRelief,vL.xz*.001+.5); vec3 slope=vec3(rl.r*2.-1.,0.,rl.g*2.-1.); slope.y=sqrt(max(.02,1.-dot(slope,slope)));
           vec2 hk=vW.xz-uHome; float mpx=length(fwidth(vW.xz));
           vec3 col=landColour(vL.y,slope.y,rl.b*2.-1.,hk,mpx);
+          ${lake("marks.a")}
           ${road("marks.g")}
           ${SCORCH}
           diffuseColor.rgb=col;`)
@@ -622,19 +627,21 @@ export class Terrain {
     Object.assign(bumps, smooth); Object.assign(this.coast, smooth);
     const P = ROAD_PIXELS, ways = (this.ways = new THREE.DataTexture(R.roads, P * 4, P * 3, THREE.RedFormat));
     Object.assign(ways, smooth);
+    this.lakes = Object.assign(new THREE.DataTexture(R.lakes, P * 4, P * 3, THREE.RedFormat), smooth);
     mat.onBeforeCompile = (sh) => {
-      share(sh); sh.uniforms.uWays = { value: ways }; sh.uniforms.uRelief = { value: bumps }; sh.uniforms.uCoast = { value: this.coast };
+      share(sh); sh.uniforms.uWays = { value: ways }; sh.uniforms.uRelief = { value: bumps }; sh.uniforms.uCoast = { value: this.coast }; sh.uniforms.uLakes = { value: this.lakes };
       sh.vertexShader = sh.vertexShader
         .replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp;${QUAKE_GLSL}`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vW=position; vUp=normal.y; transformed.y+=quakeLift(position.xz);`);
       sh.fragmentShader = sh.fragmentShader
         .replace("#include <common>", `#include <common>
-          varying vec3 vW; varying float vUp; uniform sampler2D uWays,uRelief,uCoast;
+          varying vec3 vW; varying float vUp; uniform sampler2D uWays,uRelief,uCoast,uLakes;
           ${ROAD_DECL} ${MARKS_DECL} ${LAND}`)
         .replace("#include <color_fragment>", `
           vec2 uv=vW.xz/vec2(4000.,3000.)+.5; if(texture2D(uCoast,uv).r<.502) discard;
           vec3 col=landColour(vW.y,vUp,texture2D(uRelief,uv).b*2.-1.,vW.xz-uHome,length(fwidth(vW.xz)));
+          ${lake("texture2D(uLakes,uv).r")}
           ${road("texture2D(uWays,uv).r")}
           ${SCORCH}
           diffuseColor.rgb=col;`)
@@ -706,7 +713,7 @@ export class Terrain {
     return c < 0 || r < 0 || c >= nx || r >= ny ? null : this.R.flags[r * nx + c] & 1 ? -8 : this.y[r * nx + c];
   }
   solid() { return this.y.map((v, i) => (this.R.flags[i] & 1 ? -8 : v)); } // without the part that is only for drawing
-  dispose() { this.geo.dispose(); this.ways.dispose(); this.bumps.dispose(); this.coast.dispose(); this.quay.geometry.dispose(); }
+  dispose() { this.geo.dispose(); this.ways.dispose(); this.lakes.dispose(); this.bumps.dispose(); this.coast.dispose(); this.quay.geometry.dispose(); }
 }
 
 // Smallest rectangle around a footprint, along one of its edges: x, z, base, height, width, depth, angle
@@ -901,6 +908,13 @@ export class Buildings {
       D[k + 8] = this.tiltX[i] * p; D[k + 9] = this.tiltZ[i] * p;
       D[k + 10] = q >= 0 ? -this.h[q] * (1 - this.resid[q]) * this.p[q] : 0; D[k + 11] = this.resid[i];
     }
+    this.tex.needsUpdate = true;
+  }
+
+  // A moment of the recording: whether it stands, sway (2), fall, colour, tilt (2), drop, what is left; each for all buildings
+  show(a) {
+    const D = this.tex.image.data, n = this.n;
+    for (let i = 0; i < n; i++) { D[i * 16 + 3] = a[i] ? this.h[i] : 0; for (let k = 1; k < 9; k++) D[i * 16 + 3 + k] = a[k * n + i]; }
     this.tex.needsUpdate = true;
   }
 

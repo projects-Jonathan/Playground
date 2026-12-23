@@ -5,9 +5,9 @@ let f, speed = 20, last = 0, spare = [], owed = false, run = 0, timer = 0, maps 
 
 function tick() {
   timer = 0;
-  if (!f?.running) return;
+  if (!f?.running || !speed) return;
   const now = performance.now();
-  let want = Math.min(0.1, (now - last) / 1000) * speed;
+  let want = Math.min(0.1, (now - last) / 1000) * speed * (f.waiting ? 3 : 1); // the way across the open sea goes quicker
   last = now;
   while (want > 0 && performance.now() - now < 28) want -= f.step(Math.max(0.05, Math.min(2, want)));
   send();
@@ -25,7 +25,7 @@ function send() {
     if (w.most < 0.04 && w.t > 600) { f.wave = null; f.applySea(); postMessage({ calm: true, run }); }
   }
   f.surface(buf);
-  postMessage({ surface: buf, t: f.t, level: f.level, raining: !!f.rain, peak: f.peak, run }, [buf.buffer]);
+  postMessage({ surface: buf, t: f.t, level: f.level, raining: !!f.rain, peak: f.peak, waiting: f.waiting, over: !f.running, run }, [buf.buffer]);
 }
 onmessage = ({ data: m }) => {
   if (m.init) {
@@ -48,5 +48,5 @@ onmessage = ({ data: m }) => {
   if (m.sea !== undefined) f.setSea(m.sea);
   if (m.rain) f.setRain(...m.rain);
   if (m.reset) { run = m.reset; f.reset(); send(); }
-  if (f?.running && !timer) { last = performance.now(); timer = setTimeout(tick, 0); }
+  if (f?.running && speed && !timer) { last = performance.now(); timer = setTimeout(tick, 0); }
 };

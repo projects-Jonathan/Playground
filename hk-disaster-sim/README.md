@@ -17,6 +17,10 @@ Then open http://localhost:8765/hk-disaster-sim/. It has to be served; opening t
   damaged; after that, click outside it to move it, which clears the damage.
 - Tsunami: click two places in the sea; the wave leaves the line towards the active
   area. An earthquake with its target in the sea sets one off by itself if it is strong and shallow enough.
+- Until you draw a line, the tsunami starts from one in open water nearby, and the panel says when it arrives.
+- The player at the bottom works like a music player: pause, go back, drag to any moment, play it again (space and the arrow
+  keys work too). The past is a recording, up to 220 MB (70 MB on phones; older parts get coarser). New disasters are added at the end.
+- On phones the controls fold away: pull the handle down or up. Tap the results for the full list.
 - Disasters stack: flood an area after an earthquake if you like. Reset restores everything.
 
 ## What is simplified (not physically accurate)
@@ -63,6 +67,7 @@ From the Lands Department and the Transport Department, Government of the Hong K
   `landsd_rcd_1742809441342_98380`)
 - Coastline: iB5000 Digital Topographic Map, joined into one file by
   [hk-terrestrial-geojson](https://github.com/aknopla/hk-terrestrial-geojson)
+- Rivers, channels, reservoirs and ponds: [iB20000 Digital Topographic Map](https://data.gov.hk/en-data/dataset/hk-landsd-openmap-development-hkms-digital-b20k)
 - Roads and tunnels: [Road Network (2nd Generation)](https://data.gov.hk/en-data/dataset/hk-td-tis_15-road-network-v2)
 - Terms: https://data.gov.hk/en/terms-and-conditions
 
@@ -73,12 +78,13 @@ numpy, scipy, Pillow and Node.js:
 python tools/fetch_data.py
 python tools/crop_terrain.py
 curl -L --create-dirs -o data-raw/coast/hk_terrestrial.geojson https://github.com/aknopla/hk-terrestrial-geojson/releases/latest/download/hk_terrestrial.geojson
+python -m pip install --no-deps --target data-raw/pylib pyogrio certifi
+python tools/water.py               # about 300 MB
 python tools/coast.py
 npm install --prefix data-raw meshoptimizer@1.3.0
 python tools/fetch_models.py        # about 4 GB of traffic, takes hours, can be resumed
 python tools/fetch_ground.py list
 python tools/fetch_ground.py        # about 2.5 GB
-python -m pip install --no-deps --target data-raw/pylib pyogrio certifi
 python tools/roads.py               # 17 MB
 python tools/build_tiles.py
 ```
@@ -86,5 +92,6 @@ python tools/build_tiles.py
 ## Code
 
 - `src/sim/` flood, tsunami, blast, earthquake and rubble physics, no graphics (tests: `node --test tests/`)
+- `src/tape.js`, `src/tape.worker.js` the recording behind play, pause and rewind
 - `src/world.js` map tiles, terrain, buildings, water; `src/effects.js` fireball, dust, debris; `src/main.js` controls and loop
 - `lib/` copies of three.js 0.188.0 (MIT) and Rapier 0.21.0 (Apache 2.0) and the meshoptimizer 1.3.0 decoder (MIT), with their licences

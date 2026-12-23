@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { Tsunami, uplift } from "../src/sim/tsunami.js";
+import { Crossing, Tsunami, uplift } from "../src/sim/tsunami.js";
 import { Flood, MEAN_SEA } from "../src/sim/flood.js";
 const nx = 800, ny = 600, b = gunzipSync(readFileSync(new URL("../data/overview.bin", import.meta.url)));
 const ground = Float32Array.from({ length: nx * ny }, (_, i) => b.readInt16LE(i * 2) / 10);
@@ -43,4 +43,19 @@ test("the wave floods the land of the detailed grid", () => {
   while (f.t < 400) { f.step(); if (f.h[190 * n + 200] > 0.5) wet = f.t; }
   console.log(`highest ${f.peak.toFixed(1)} m, land wet until ${wet.toFixed(0)} s`);
   assert.ok(f.peak > 4 && wet > 0 && f.h.every(Number.isFinite));
+});
+
+test("the suggested line is close by, and its wave comes when it should", () => {
+  for (const [name, x, y] of [["Central", 32000, 30000], ["Sha Tin", 36000, 18000], ["Tseung Kwan O", 43000, 27000], ["Yuen Long", 19000, 12000]]) {
+    const c = new Crossing(ground, nx, ny, 80, [x, y, x + 4000, y + 3000]), { line, go } = c.line(), due = c.from(line), w = new Tsunami(ground, nx, ny, 80, MEAN_SEA);
+    assert.ok(Math.hypot(line[2] - line[0], line[3] - line[1]) > 400, name);
+    const sea = []; // cells of the area
+    for (let i = 0; i < nx * ny; i++) if (c.time[i] === 0) sea.push(i);
+    const mx = (line[0] + line[2]) / 2, my = (line[1] + line[3]) / 2;
+    w.add({ height: 10, line, toward: [mx + go[0] * 1000, my + go[1] * 1000] });
+    let first = 0, top = 0;
+    while (w.t < due + 400) { w.step(2.4); let e = 0; for (const i of sea) e = Math.max(e, w.eta(i) - MEAN_SEA); if (e > 0.5 && !first) first = w.t; top = Math.max(top, e); }
+    console.log(`${name}: expected after ${(due / 60).toFixed(1)} min, came after ${(first / 60).toFixed(1)} min, up to ${top.toFixed(1)} m`);
+    assert.ok(due < 900 && first > 0 && Math.abs(first - due) < 60 && top > 1.5, name);
+  }
 });

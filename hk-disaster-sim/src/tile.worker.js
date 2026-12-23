@@ -8,8 +8,8 @@ const SUN = [1600, 2600, 1500];
 onmessage = async ({ data: { id, shapes, only, version } }) => {
   map.version = version;
   try {
-    const { list, roads, dm, coast, shore } = await readTile(id, shapes), { top, ...b } = buildings(list), out = { id, shapes, ...b };
-    if (!only) Object.assign(out, ground(dm), { shade: shadows(top, dm, roads, coast), relief: relief(dm, T, T), quay: quay(shore ? seaWall(coast, dm) : []) }); // `only`: just the buildings, in a finer or coarser form
+    const { list, roads, dm, coast, lakes, shore } = await readTile(id, shapes), { top, ...b } = buildings(list), out = { id, shapes, ...b };
+    if (!only) Object.assign(out, ground(dm), { shade: shadows(top, dm, roads, coast, lakes), relief: relief(dm, T, T), quay: quay(shore ? seaWall(coast, dm) : []) }); // `only`: just the buildings, in a finer or coarser form
     postMessage(out, Object.values(out).filter((v) => v.buffer).map((v) => v.buffer));
   } catch (e) { postMessage({ id, error: String(e.message ?? e) }); }
 };
@@ -96,9 +96,9 @@ function fill(top, q, hi, x0, x1, y0, y1) {
 }
 
 // Shadows of the buildings on the ground: from each point walk towards the sun
-function shadows(top, dm, roads, coast) { // four bytes a pixel: light, road, coast
+function shadows(top, dm, roads, coast, lakes) { // four bytes a pixel: light, road, coast, lake
   const out = new Uint8Array(SH * SH * 4), cell = 1000 / SH, l = Math.hypot(SUN[0], SUN[2]), dx = SUN[0] / l, dz = SUN[2] / l, up = (SUN[1] / l) * cell;
-  for (let i = 0; i < out.length; i += 4) { out[i] = out[i + 3] = 255; out[i + 2] = coast[i >> 2]; }
+  for (let i = 0; i < out.length; i += 4) { out[i] = 255; out[i + 3] = lakes ? lakes[i >> 2] : 0; out[i + 2] = coast[i >> 2]; }
   drawRoads(roads, out.subarray(1), 0, SH, 4);
   let max = -1e4;
   for (const v of top) if (v > max) max = v;

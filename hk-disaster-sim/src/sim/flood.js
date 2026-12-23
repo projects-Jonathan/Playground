@@ -19,7 +19,7 @@ export class Flood {
   }
 
   reset() {
-    this.wave = null;
+    this.wave = null; this.waiting = false; this.busy = 0; this.most = 0; this.calm = 0;
     this.h.fill(0); this.qx.fill(0); this.qy.fill(0);
     this.t = 0; this.level = MEAN_SEA; this.goal = MEAN_SEA; this.rate = 0.05;
     this.rain = null; this.hmax = 0.1; this.running = false;
@@ -47,7 +47,8 @@ export class Flood {
     const { nx, ny, sea } = this, cells = [];
     for (let i = 0; i < nx * ny; i++) if (sea[i]) cells.push(i);
     this.wave = { of: wave, x, y, cells: Int32Array.from(cells), a: new Float32Array(cells.length).fill(this.level), b: new Float32Array(cells.length).fill(this.level), from: 0, to: 0, t: 0 };
-    this.peak = this.level; this.running = true;
+    this.waiting = !this.running && this.level === MEAN_SEA; // nothing to work out here until the wave comes
+    this.peak = this.level; this.running = true; this.most = this.calm = 0;
   }
 
   applyWave(dt) {
@@ -81,6 +82,7 @@ export class Flood {
   setSea(level) {
     this.goal = level;
     this.rate = Math.max(0.02, Math.abs(level - this.level) / 120);
+    this.most = this.calm = 0;
     this.running = true;
   }
 
@@ -97,11 +99,17 @@ export class Flood {
     // rain on roofs runs off into the streets
     const share = cells.length ? all / cells.length : 0;
     this.rain = { cells: Int32Array.from(cells), rate: (mmPerHour / 3.6e6) * share, until: this.t + duration };
+    this.most = this.calm = 0;
     this.running = true;
   }
 
   // One time step; returns its length in seconds.
   step(maxDt = 2) {
+    if (this.waiting && this.wave) {
+      this.applyWave(maxDt); this.t += maxDt;
+      if (this.wave.b.some((e) => Math.abs(e - this.level) > 0.05) || !this.wave.b.length) this.waiting = false;
+      return maxDt;
+    }
     const { z, h, qx, qy, nx, ny, cell, sea, wall, th, n2 } = this;
     const dt = Math.min(maxDt, (0.6 * cell) / Math.sqrt(G * Math.max(this.hmax, 0.05)));
     if (this.level !== this.goal) {
@@ -136,12 +144,17 @@ export class Flood {
       }
     }
     const k = dt * inv;
+    let moved = 0;
     for (let r = 0; r < ny; r++) for (let c = 0, i = r * nx; c < nx; c++, i++) {
       if (sea[i]) continue;
       const net = (c ? qx[i - 1] : 0) - qx[i] + (r ? qy[i - nx] : 0) - qy[i];
-      if (net !== 0) { const v = h[i] + net * k; h[i] = v > 0 ? v : 0; }
+      if (net !== 0) { const v = h[i] + net * k; h[i] = v > 0 ? v : 0; moved += net < 0 ? -net : net; }
     }
     this.hmax = hfMax;
+    // over when hardly any water moves any more, compared with the height of it
+    this.busy = this.busy * 0.98 + moved * 0.02; if (moved > this.most) this.most = moved;
+    if (this.rain || this.wave || this.level !== this.goal || this.busy > this.most * 0.03) this.calm = 0; else this.calm += dt;
+    if (this.calm > 60) this.running = false;
     this.t += dt;
     return dt;
   }

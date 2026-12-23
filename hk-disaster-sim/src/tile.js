@@ -30,13 +30,14 @@ function shapesOf(buf, start, list) {
 
 export async function readTile(id, shapes) {
   const T = 200, [buf, real] = await Promise.all([unzip(`tiles/${id}.tile`), shapes ? unzip(`shapes/${id}.shape`) : null, MeshoptDecoder.ready]);
-  const len = new Uint32Array(buf, 0, 1)[0], { b: list, r: roads, c: shore } = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), at = 4 + len + T * T * 3, end = at + (shore ? 160000 : 0);
+  const len = new Uint32Array(buf, 0, 1)[0], { b: list, r: roads, c: shore, w: wet } = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), at = 4 + len + T * T * 3, mid = at + (shore ? 160000 : 0), end = mid + (wet ? 160000 : 0);
   if (real) shapesOf(real, 0, list.filter((q) => q.m));
   if (buf.byteLength > end) shapesOf(buf, end, list.filter((q) => q.t === BRIDGE)); // always in their real shape
   const dm = new Int16Array(buf, 4 + len, T * T), flags = new Uint8Array(buf, 4 + len + T * T * 2, T * T);
   // distance to the coastline, coded like the roads below; without one the tile is all land or all sea
   const coast = shore ? new Uint8Array(buf, at, 160000) : new Uint8Array(160000).fill(flags[0] & 1 ? 0 : 255);
-  return { list, roads, dm, flags, coast, shore: !!shore };
+  const lakes = wet ? new Uint8Array(buf, mid, 160000) : null; // likewise, 128 and up in the water
+  return { list, roads, dm, flags, coast, lakes, shore: !!shore };
 }
 
 // Draws roads into a raster of 2.5 m pixels as the distance to the road's edge: 128 on the edge, 16 a metre.

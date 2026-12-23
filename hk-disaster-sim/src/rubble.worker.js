@@ -6,7 +6,7 @@ let sim, setup, speed = 1, run = 0, last = 0, acc = 0, timer = 0, spare = [0, 1]
 
 function tick() {
   timer = 0;
-  if (!sim) return;
+  if (!sim || !speed) return;
   const now = performance.now();
   acc = Math.min(acc + (Math.min(100, now - last) / 1000) * speed, 0.1);
   last = now;
@@ -28,7 +28,7 @@ function wake() { idle = 0; if (!timer) { last = performance.now(); timer = setT
 onmessage = async ({ data: m }) => {
   await ready;
   if (m.spare) spare.push(m.spare);
-  if (m.speed !== undefined) speed = m.speed;
+  if (m.speed !== undefined) { const was = speed; speed = m.speed; if (!was && speed && sim) wake(); }
   if (m.init) { sim?.free(); setup = m.init; run = m.run; sim = new Rubble(RAPIER, setup); broken = []; postMessage({ ready: true, run }); }
   if (m.reset) { sim?.free(); run = m.reset; sim = new Rubble(RAPIER, setup); broken = []; wake(); }
   if (m.ground && sim) sim.setGround(m.ground);
