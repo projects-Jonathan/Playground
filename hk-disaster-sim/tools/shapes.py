@@ -139,14 +139,14 @@ def bridges(sheets, inside, level):
             done.add(name)
             g = level(v[:, 0], v[:, 1])
             if np.percentile(v[:, 2] - g, 90) > 2 and np.ptp(v[:, :2], 0).max() > 4:  # not a subway or a kerb
-                todo.append((v, f, float(g.min())))
+                todo.append((v, f, float(g.min()), name))
     res = []
-    for (v, f), (_, _, g) in zip(simplify([t[:2] for t in todo], 0.2), todo):
+    for (v, f), (_, _, g, name) in zip(simplify([t[:2] for t in todo], 0.2), todo):
         try:
             ring = v[ConvexHull(v[:, :2]).vertices, :2]
         except QhullError:
             continue
-        res.append(dict(k="Bridge", n="", b=g, t=max(roof_height(v, f), g + 2), s=None, r=[np.vstack([ring, ring[:1]])],
+        res.append(dict(k="Bridge", id=name, n="", b=g, t=max(roof_height(v, f), g + 2), s=None, r=[np.vstack([ring, ring[:1]])],
                         c=tuple(((v.min(0) + v.max(0)) / 2)[:2]), mesh=(v, f)))
     return res
 

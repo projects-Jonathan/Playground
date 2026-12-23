@@ -1,6 +1,7 @@
 // Rigid-body rubble (Rapier physics engine). A destroyed building becomes blocks that fall,
 // tumble, shatter on hard impacts, pile up, and strike the buildings around them.
-export const MAX = 2200, STRIDE = 11; // x y z, quaternion, half sizes, shade
+export const MAX = 2200, STRIDE = 15; // x y z, quaternion, half sizes, shade, place in the building (3), outer sides
+export const CUT = 17; // numbers per block from cutBuilding
 const DT = 1 / 60, DENSITY = 350, G = 9.81;
 
 export class Rubble {
@@ -37,7 +38,7 @@ export class Rubble {
     this.building.delete(c.handle); this.world.removeCollider(c, true); this.walls[i] = null;
   }
 
-  add(p, q, half, v, w, shade, splits) {
+  add(p, q, half, v, w, shade, splits, rest, sides) {
     if (this.chunks.length >= MAX) return null;
     const { R, world } = this;
     const body = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z).setRotation(q)
@@ -45,17 +46,17 @@ export class Rubble {
     const mass = 8 * half.x * half.y * half.z * DENSITY;
     const col = world.createCollider(R.ColliderDesc.cuboid(half.x * 0.97, half.y * 0.97, half.z * 0.97).setDensity(DENSITY)
       .setFriction(0.75).setRestitution(0.05).setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(mass * G * 8), body);
-    const c = { body, half, shade, splits, mass, col, age: 0, still: 0 };
+    const c = { body, half, shade, splits, rest, sides, mass, col, age: 0, still: 0 };
     this.chunks.push(c); this.byCollider.set(col.handle, c);
     return c;
   }
 
-  // list: 13 floats per block: x y z, half sizes, velocity, spin, shade; all share one angle
+  // list, CUT floats per block: x y z, half sizes, velocity, spin, shade, place in the building, outer sides; all share one angle
   spawn(list, angle) {
     const q = { x: 0, y: Math.sin(angle / 2), z: 0, w: Math.cos(angle / 2) };
-    for (let k = 0; k < list.length; k += 13) {
-      const f = list.subarray(k, k + 13);
-      this.add({ x: f[0], y: f[1], z: f[2] }, q, { x: f[3], y: f[4], z: f[5] }, { x: f[6], y: f[7], z: f[8] }, { x: f[9], y: f[10], z: f[11] }, f[12], 1);
+    for (let k = 0; k < list.length; k += CUT) {
+      const f = list.subarray(k, k + CUT);
+      this.add({ x: f[0], y: f[1], z: f[2] }, q, { x: f[3], y: f[4], z: f[5] }, { x: f[6], y: f[7], z: f[8] }, { x: f[9], y: f[10], z: f[11] }, f[12], 1, [f[13], f[14], f[15]], f[16]);
     }
   }
 
@@ -71,9 +72,11 @@ export class Rubble {
       const l = { x: (2 * a - nx + 1) * half.x, y: (2 * b - ny + 1) * half.y, z: (2 * d - nz + 1) * half.z };
       const tx = 2 * (q.y * l.z - q.z * l.y), ty = 2 * (q.z * l.x - q.x * l.z), tz = 2 * (q.x * l.y - q.y * l.x);
       const o = { x: l.x + q.w * tx + q.y * tz - q.z * ty, y: l.y + q.w * ty + q.z * tx - q.x * tz, z: l.z + q.w * tz + q.x * ty - q.y * tx };
+      const edge = (b, i, n) => (i === 0 ? 1 << b : 0) | (i === n - 1 ? 2 << b : 0);
       const j = () => (Math.random() - 0.5) * 3, s = 0.72 + Math.random() * 0.28;
       this.add({ x: p.x + o.x, y: p.y + o.y, z: p.z + o.z }, q, { x: half.x * s, y: half.y * s, z: half.z * s },
-        { x: v.x + j(), y: v.y, z: v.z + j() }, { x: w.x + j(), y: w.y + j(), z: w.z + j() }, c.shade * (0.8 + Math.random() * 0.3), c.splits - 1);
+        { x: v.x + j(), y: v.y, z: v.z + j() }, { x: w.x + j(), y: w.y + j(), z: w.z + j() }, c.shade * (0.86 + Math.random() * 0.2), c.splits - 1,
+        [c.rest[0] + l.x, c.rest[1] + l.y, c.rest[2] + l.z], c.sides & (edge(0, a, nx) | edge(2, b, ny) | edge(4, d, nz)));
     }
   }
 
@@ -120,6 +123,7 @@ export class Rubble {
       const p = c.body.translation(), q = c.body.rotation(), k = i * STRIDE;
       out[k] = p.x; out[k + 1] = p.y; out[k + 2] = p.z; out[k + 3] = q.x; out[k + 4] = q.y; out[k + 5] = q.z; out[k + 6] = q.w;
       out[k + 7] = c.half.x; out[k + 8] = c.half.y; out[k + 9] = c.half.z; out[k + 10] = c.shade;
+      out[k + 11] = c.rest[0]; out[k + 12] = c.rest[1]; out[k + 13] = c.rest[2]; out[k + 14] = c.sides;
     });
     return this.chunks.length;
   }
@@ -135,16 +139,16 @@ export function cutBuilding(box, inside, budget, cause, sway = [0, 0], shade = 0
     nu = Math.max(1, Math.round(w / s)); nv = Math.max(1, Math.round(d / s)); nh = Math.max(h > 6 ? 2 : 1, Math.round(h / s));
     s *= 1.08;
   } while (nu * nv * nh > budget && s < 200);
-  const hx = w / nu / 2, hy = h / nh / 2, hz = d / nv / 2, cells = [];
+  const hx = w / nu / 2, hy = h / nh / 2, hz = d / nv / 2, cells = [], seed = Math.floor(rnd() * 60);
   for (let u = 0; u < nu; u++) for (let v = 0; v < nv; v++) {
     const p = (2 * u - nu + 1) * hx, q = (2 * v - nv + 1) * hz;
-    cells.push([cx + p * cos + q * sin, cz - p * sin + q * cos]);
+    cells.push([cx + p * cos + q * sin, cz - p * sin + q * cos, p, q, u * 1000 + v]);
   }
   const kept = cells.filter(([x, z]) => inside(x, z)), use = kept.length ? kept : cells;
-  const l = Math.hypot(cause.dx, cause.dz) || 1, dx = cause.dx / l, dz = cause.dz / l, out = [];
+  const l = Math.hypot(cause.dx, cause.dz) || 1, dx = cause.dx / l, dz = cause.dz / l, out = [], have = new Set(use.map((c) => c[4])), reach = Math.max(1, Math.abs(dx * cos - dz * sin) * w / 2 + Math.abs(dx * sin + dz * cos) * d / 2);
   // storeys fail in shear, each slipping its own way
   const slip = Array.from({ length: nh }, () => [(rnd() - 0.5) * 5, (rnd() - 0.5) * 5]);
-  for (const [x0, z0] of use) for (let k = 0; k < nh; k++) {
+  for (const [x0, z0, p, q, id] of use) for (let k = 0; k < nh; k++) {
     const f = (k + 0.5) / nh, y = base + (k + 0.5) * 2 * hy, side = (x0 - cx) * dx + (z0 - cz) * dz;
     // the ground floor gives way, and a weak middle storey on the side it will fall towards
     if (k === 0 && nh > 1 && (cause.kind !== "blast" || side <= 0)) continue;
@@ -153,14 +157,16 @@ export function cutBuilding(box, inside, budget, cause, sway = [0, 0], shade = 0
     let vx, vy, vz;
     if (cause.kind === "blast") {
       const ex = x - cause.x, ez = z - cause.z, ey = (y - base) * 0.35 + 2, e = Math.hypot(ex, ey, ez) || 1;
-      const v = cause.push * (0.6 + 0.6 * rnd());
+      // the side that faces the blast is thrown hardest; the storeys above mostly fall
+      const face = Math.min(1, Math.max(0, 0.5 - side / reach / 2)), v = cause.push * (0.22 + 0.85 * face * face) * (1.15 - 0.6 * f) * (0.75 + 0.5 * rnd());
       vx = (ex / e) * v; vy = (ey / e) * v; vz = (ez / e) * v;
     } else {
       const v = cause.push * f * (0.7 + 0.6 * rnd()) * (1 + h / 40);
       vx = dx * v + (cause.vx || 0) * f + slip[k][0]; vy = -1; vz = dz * v + (cause.vz || 0) * f + slip[k][1];
     }
     const spin = () => (rnd() - 0.5) * (cause.kind === "blast" ? 1.6 : 0.5);
-    out.push(x, y, z, hx, nh === 1 ? hy * 0.6 : hy, hz, vx, vy, vz, spin(), spin(), spin(), shade * (0.88 + 0.2 * rnd()));
+    const sides = (have.has(id - 1000) ? 0 : 1) | (have.has(id + 1000) ? 0 : 2) | (k ? 0 : 4) | (k < nh - 1 ? 0 : 8) | (have.has(id - 1) ? 0 : 16) | (have.has(id + 1) ? 0 : 32);
+    out.push(x, y, z, hx, nh === 1 ? hy * 0.6 : hy, hz, vx, vy, vz, spin(), spin(), spin(), shade * (0.94 + 0.1 * rnd()), p + seed, y - base, q, sides);
   }
   return Float32Array.from(out);
 }

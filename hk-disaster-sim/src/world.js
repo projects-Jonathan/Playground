@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BRIDGE, DATA, readTile, unzip } from "./tile.js";
+import { BRIDGE, DATA, ROAD_PIXELS, drawRoads, map, readTile, relief, seaWall, unzip } from "./tile.js";
 import { overpressure, blastCapacity, blastLevel } from "./sim/blast.js";
 import { BANK, bankIndex, period, quakeCapacity, quakeLevel } from "./sim/quake.js";
 
@@ -9,6 +9,10 @@ export const U = { // shared by the terrain and building shaders
   uShock: { value: new THREE.Vector4(0, 0, 0, 0) },    // x, z, radius, strength
   uScorch: { value: new THREE.Vector3(0, 0, 0) },      // x, z, radius
   uQuake: { value: new THREE.Vector4(0, 0, 0, 0) },    // x, z, time, amplitude (m, exaggerated)
+  uHome: { value: new THREE.Vector2() },               // where the middle of the map is, x, z
+  uWave: { value: Object.assign(new THREE.DataTexture(new Float32Array(2), 1, 1, THREE.RGFormat, THREE.FloatType), { needsUpdate: true }) }, // tsunami: surface, rise of the sea
+  uWaveOn: { value: 0 },
+  uCover: { value: null },                             // share of road in each 20 m square
 };
 const QUAKE_GLSL = `
   uniform vec4 uQuake;
@@ -20,12 +24,18 @@ const QUAKE_GLSL = `
 const share = (sh) => Object.assign(sh.uniforms, U);
 
 export async function loadOverview() {
-  const [index, buf] = await Promise.all([fetch(`${DATA}index.json`).then((r) => r.json()), unzip("overview.bin")]);
+  const index = await fetch(`${DATA}index.json`, { cache: "no-cache" }).then((r) => r.json());
+  map.version = index.v;
+  const [buf, ways] = await Promise.all([unzip("overview.bin"), unzip("roads.bin")]);
+  const len = new Uint32Array(ways, 0, 1)[0], tunnels = JSON.parse(new TextDecoder().decode(new Uint8Array(ways, 4, len)));
+  const cover = new THREE.DataTexture(new Uint8Array(ways, 4 + len), 3200, 2400, THREE.RGFormat);
+  Object.assign(cover, { magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true, anisotropy: 4, needsUpdate: true });
+  U.uCover.value = cover;
   const nx = 800, ny = 600, n = nx * ny, dm = new Int16Array(buf, 0, n), ground = new Float32Array(n), flags = new Uint8Array(n);
   for (let i = 0; i < n; i++) { ground[i] = dm[i] / 10; flags[i] = dm[i] < 0 ? 1 : 0; }
   const packed = new Uint16Array(buf, n * 2), m = packed.length / 7, tall = new Float32Array(packed.length); // see tools/build_tiles.py
   for (let f = 0; f < 7; f++) for (let i = 0; i < m; i++) tall[i * 7 + f] = packed[f * m + i] / [1, 1, 10, 10, 10, 10, 10000][f] - (f === 2 ? 100 : 0);
-  return { nx, ny, cell: 80, w: 64000, d: 48000, west: 800000, south: 800000, ground, flags, tall, tiles: new Set(index.tiles), shapes: new Set(index.shapes), buildings: index.buildings };
+  return { nx, ny, cell: 80, w: 64000, d: 48000, west: 800000, south: 800000, ground, flags, tall, tunnels, tiles: new Set(index.tiles), shapes: new Set(index.shapes), buildings: index.buildings };
 }
 
 // For every 80 m cell: how high the sea must rise before it gets there (the lowest pass on the way from the coast)
@@ -46,29 +56,32 @@ function spillLevels(ground, nx, ny) {
 // The cells along the edge of the active area, and the sea level that floods the land just outside each
 export function rim(R, O) {
   O.spill ??= spillLevels(O.ground, O.nx, O.ny);
-  const cells = [], spill = [];
+  const cells = [], spill = [], out = [];
   const add = (r, c, dr, dc) => {
     const a = Math.floor((848000 - R.south - R.d + r * R.cell + dr * 40) / 80), b = Math.floor((R.west - 800000 + c * R.cell + dc * 40) / 80);
     if (a < 0 || b < 0 || a >= O.ny || b >= O.nx) return;
-    cells.push(r * R.nx + c); spill.push(O.spill[a * O.nx + b]);
+    cells.push(r * R.nx + c); spill.push(O.spill[a * O.nx + b]); out.push(a * O.nx + b);
   };
   for (let c = 0; c < R.nx; c++) { add(0, c, -1, 0); add(R.ny - 1, c, 1, 0); }
   for (let r = 1; r < R.ny - 1; r++) { add(r, 0, 0, -1); add(r, R.nx - 1, 0, 1); }
-  return { cells: Int32Array.from(cells), spill: Float32Array.from(spill) };
+  return { cells: Int32Array.from(cells), spill: Float32Array.from(spill), out: Int32Array.from(out) };
 }
 
 // The detailed area: 4 x 3 km, put together from 1 km tiles. Corner in HK1980 Grid metres.
 export async function loadArea(west, south, { tiles, shapes }) {
   const nx = 800, ny = 600, cell = 5, n = nx * ny, T = 200;
-  const ground = new Float32Array(n).fill(-8), flags = new Uint8Array(n).fill(1), blds = [];
+  const ground = new Float32Array(n).fill(-8), flags = new Uint8Array(n).fill(1), blds = [], P = ROAD_PIXELS, roads = new Uint8Array(P * 4 * P * 3), coast = new Uint8Array(P * 4 * P * 3), shape = new Float32Array(n).fill(-8), quay = [];
   const jobs = [];
   for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) {
     const id = `${west / 1000 + i}_${south / 1000 + 2 - j}`;
     if (tiles.has(id)) jobs.push(readTile(id, shapes.has(id)).then((b) => [i, j, b]));
   }
-  for (const [i, j, { list, dm, flags: fl }] of await Promise.all(jobs)) {
+  for (const [i, j, { list, roads: ways, dm, flags: fl, coast: co, shore }] of await Promise.all(jobs)) {
     const first = blds.length;
-    for (let r = 0; r < T; r++) for (let c = 0; c < T; c++) { const k = (j * T + r) * nx + i * T + c; ground[k] = dm[r * T + c] / 10; flags[k] = fl[r * T + c]; }
+    drawRoads(ways, roads, (j * P * 4 + i) * P, P * 4, 1);
+    for (let r = 0; r < T; r++) for (let c = 0; c < T; c++) { const k = (j * T + r) * nx + i * T + c; shape[k] = dm[r * T + c] / 10; flags[k] = fl[r * T + c]; ground[k] = flags[k] & 1 ? -8 : shape[k]; }
+    for (let r = 0; r < P; r++) coast.set(co.subarray(r * P, r * P + P), ((j * P + r) * 4 + i) * P);
+    if (shore) { const q = seaWall(co, dm); for (let k = 0; k < q.length; k += 3) quay.push(q[k] / 10 + i * 1000 - 2000, q[k + 2] / 10, q[k + 1] / 10 + j * 1000 - 1500); }
     for (const b of list) {
       for (const q of b.r) { // undo delta coding; decimetres from the area's north-west corner
         let x = i * 10000, y = j * 10000;
@@ -79,7 +92,7 @@ export async function loadArea(west, south, { tiles, shapes }) {
       blds.push(b);
     }
   }
-  return { west, south, nx, ny, cell, ground, flags, blds, w: nx * cell, d: ny * cell };
+  return { west, south, nx, ny, cell, ground, flags, blds, roads, coast, shape, quay, w: nx * cell, d: ny * cell };
 }
 
 // Target rings, shock front and scorch on the ground (vW = position), inside and outside the active area
@@ -96,14 +109,47 @@ const MARKS = `float d=distance(vW.xz,uTarget.xy), px=max(fwidth(d)*1.6,2.);
           }
           float sd=distance(vW.xz,uShock.xy);
           o+=vec3(1.,.93,.8)*uShock.w*band(sd,uShock.z,40.);`;
+// Roads: sharp close by (from the distance to the edge), and the share of road in each 20 m far away
+const ROAD_DECL = "uniform sampler2D uCover; uniform vec2 uHome;";
+const ROAD_COLOUR = "vec3(.31,.32,.335)";
+const COVER = "min(1.,texture2D(uCover,(vW.xz-uHome+vec2(32000.,24000.))/vec2(64000.,48000.)).r*1.15)";
+const road = (field) => `{ vec2 du=dFdx(vW.xz), dv=dFdy(vW.xz); float px=length(abs(du)+abs(dv))*.7+.05, sd=(.502-${field})*15.94;
+          float r=mix(1.-smoothstep(-.5*px,.5*px,sd), ${COVER}, smoothstep(3.,9.,sqrt(abs(du.x*dv.y-du.y*dv.x))));
+          col=mix(col,${ROAD_COLOUR},r*.92*smoothstep(-1.,1.5,vW.y)); }`;
+// The colour of the ground: grey in town, green on the hills with darker gullies, lighter ridges and bare steep slopes.
+// y = height, up = how level it is, curv = hollow (below 0) or ridge, p = place on the map, px = metres in a pixel
+const LAND = `
+  float ground2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+    vec4 h=fract(sin(vec4(dot(i,vec2(12.99,78.23)),dot(i+vec2(1.,0.),vec2(12.99,78.23)),dot(i+vec2(0.,1.),vec2(12.99,78.23)),dot(i+1.,vec2(12.99,78.23))))*4375.85);
+    return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y); }
+  vec3 landColour(float y,float up,float curv,vec2 p,float px){
+    float hill=clamp(smoothstep(14.,70.,y)*.75+smoothstep(.96,.8,up)*.35,0.,1.);
+    if(hill<.01) return vec3(.50,.51,.52);
+    float a=ground2(p/61.), b=mix(.5,ground2(p/17.),1.-smoothstep(5.,14.,px)), c=mix(.5,ground2(p/5.),1.-smoothstep(1.2,4.,px));
+    vec3 g=mix(vec3(.175,.25,.17),vec3(.37,.42,.285),clamp(.42+curv*1.1+(a-.5)*.4+(b-.5)*.4+(c-.5)*.3,0.,1.));
+    g=mix(g,vec3(.44,.41,.36),smoothstep(.80,.62,up)*smoothstep(.35,.75,b*.5+a*.5+curv*.4));
+    return mix(vec3(.50,.51,.52),g,hill); }`;
 // Grey, or the colour of the damage; blue when wet. vInfo = damage (negative: depth of water), height 0..1, tint
-const WALL_COLOUR = `        float t=vInfo.x; vec3 col=vec3(.60+.14*vInfo.z)*mix(.72,1.,smoothstep(0.,.35,vInfo.y));
+const WALL_COLOUR = `        float t=vInfo.x; vec3 col=vec3(.60+.14*(vInfo.z>1.5?.5:vInfo.z))*mix(.72,1.,smoothstep(0.,.35,vInfo.y));
+        if(vInfo.z>1.5){ // the deck of a road bridge
+          vec3 up=normalize(cross(dFdx(vViewPosition),dFdy(vViewPosition)));
+          col=mix(col,${ROAD_COLOUR},smoothstep(.9,.96,abs(dot(up,viewMatrix[1].xyz)))*.92);
+        }
         col=mix(col,vec3(.78,.70,.42),smoothstep(0.,1.,t));
         col=mix(col,vec3(.80,.45,.16),smoothstep(1.,2.,t));
         col=mix(col,vec3(.55,.17,.10),smoothstep(2.,3.,t));
         col=mix(col,vec3(.24,.21,.20),smoothstep(3.,4.,t));
         col=mix(col,vec3(.22,.48,.72),clamp(-t*.35+step(t,-.01)*.3,0.,.85));
         diffuseColor.rgb=col;`;
+// Slope of the sea (x, z) and its rise in a tsunami, at a place in the scene
+const WAVE_GLSL = `uniform highp sampler2D uWave; uniform float uWaveOn; uniform vec2 uHome;
+  float rise(ivec2 i){ return texelFetch(uWave,clamp(i,ivec2(0),ivec2(799,599)),0).g; }
+  vec3 waveAt(vec2 p){
+    if(uWaveOn<.5) return vec3(0.);
+    vec2 g=(p-uHome+vec2(32000.,24000.))/80.-.5; ivec2 i=ivec2(floor(g+.001)); vec2 f=clamp(g-vec2(i),0.,1.); vec3 o=vec3(0.);
+    for(int y=0;y<2;y++) for(int x=0;x<2;x++){ ivec2 q=i+ivec2(x,y); float k=(x==0?1.-f.x:f.x)*(y==0?1.-f.y:f.y);
+      if(k>.002) o+=k*vec3((rise(q+ivec2(1,0))-rise(q-ivec2(1,0)))/160.,(rise(q+ivec2(0,1))-rise(q-ivec2(0,1)))/160.,rise(q)); }
+    return o; }`;
 const WIN = "abs(P.x)<1997.&&abs(P.y)<1497."; // inside the detailed area
 // Which 1 km tiles are drawn by Surroundings (or are open sea), so the coarse map leaves them out
 const MASK_GLSL = "uniform sampler2D uMask; bool taken(vec2 p){ return texelFetch(uMask,ivec2(clamp((p+vec2(32000.,24000.))/1000.,vec2(0.),vec2(63.,47.))),0).r>.5; }";
@@ -114,17 +160,19 @@ export class Backdrop {
     const mk = new Uint8Array(64 * 48).map((_, k) => (O.tiles.has(`${800 + (k % 64)}_${847 - ((k / 64) | 0)}`) ? 0 : 255));
     this.mask = new THREE.DataTexture(mk, 64, 48, THREE.RedFormat); this.mask.needsUpdate = true;
     const uMask = { value: this.mask };
-    const g = gridGeometry(O, O.ground);
+    const y = O.ground.slice(); // the land carries on into the sea, and is cut off along the coast in the shader
+    for (let i = 0; i < y.length; i++) if (y[i] < 0) { let m = -8; for (const j of [i - 1, i + 1, i - O.nx, i + O.nx, i - O.nx - 1, i - O.nx + 1, i + O.nx - 1, i + O.nx + 1]) if (O.ground[j] > m) m = Math.min(12, O.ground[j]); y[i] = m; }
+    const g = gridGeometry(O, y);
     g.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }); // underside closes gaps at the seam
     mat.onBeforeCompile = (sh) => {
-      sh.uniforms.uMask = uMask;
+      sh.uniforms.uMask = uMask; share(sh);
       sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO;")
         .replace("#include <begin_vertex>", "#include <begin_vertex>\n vO=position.xz; vW=(modelMatrix*vec4(position,1.)).xyz; vUp=normal.y;");
-      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO; ${MASK_GLSL}`)
-        .replace("#include <color_fragment>", `vec2 P=vW.xz; if(${WIN}||taken(vO)) discard;
-          float hill=smoothstep(14.,70.,vW.y)*.75+smoothstep(.96,.8,vUp)*.35;
-          diffuseColor.rgb=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));`)
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO; ${ROAD_DECL} ${MASK_GLSL} ${LAND}`)
+        .replace("#include <color_fragment>", `vec2 P=vW.xz; if(${WIN}||taken(vO)||texture2D(uCover,(vO+vec2(32000.,24000.))/vec2(64000.,48000.)).g<.5) discard;
+          diffuseColor.rgb=landColour(vW.y,vUp,0.,vO,40.);
+          diffuseColor.rgb=mix(diffuseColor.rgb,${ROAD_COLOUR},${COVER}*.92);`)
         .replace("#include <opaque_fragment>", "if(!gl_FrontFacing) outgoingLight=diffuseColor.rgb*.95;\n#include <opaque_fragment>");
     };
     const land = new THREE.Mesh(g, mat);
@@ -152,19 +200,45 @@ export class Backdrop {
       this.size[i] = Math.max(h, Math.min(60, Math.hypot(O.tall[i * 7 + 4], O.tall[i * 7 + 5]) / 30)); this.hs[i] = Math.max(3, h);
       this.rnd[i] = Math.max(-2.5, Math.min(2.5, Math.sqrt(-2 * Math.log(u(12.9898))) * Math.cos(6.283 * u(78.233))));
     }
-    this.seaUni = { uTime: { value: 0 }, uSun: { value: SUN } };
+    this.seaUni = { uTime: { value: 0 }, uSun: { value: SUN }, uWave: U.uWave, uWaveOn: U.uWaveOn, uHome: U.uHome };
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
       uniforms: this.seaUni,
-      vertexShader: "varying vec3 vP; varying float vD; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vD=9.; gl_Position=projectionMatrix*viewMatrix*w; }",
-      fragmentShader: waterFS(`vec2 P=vP.xz; if(${WIN}) discard;`, "1."),
+      vertexShader: "varying vec3 vP,vG; varying float vH; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; vH=9.; vG=vec3(0.); gl_Position=projectionMatrix*viewMatrix*w; }",
+      fragmentShader: waterFS(`vec2 P=vP.xz, Q=abs(P-uHome); float vD=vH; if((${WIN})||(uWaveOn>.5&&Q.x<31900.&&Q.y<23900.)) discard;`, "1."),
     }));
     far.frustumCulled = land.frustumCulled = this.sea.frustumCulled = false;
     far.renderOrder = -1;
     this.moving = new THREE.Group();
-    this.moving.add(land, far);
+    this.moving.add(land, far, ...(this.tunnels = tunnelMeshes(O.tunnels)));
     this.group = new THREE.Group();
     this.group.add(this.moving, this.sea);
   }
+  // The sea of the whole map while there is a tsunami, from the two values a cell of Tsunami.picture
+  showWave(map) {
+    const { nx, ny, ground } = this.O;
+    if (!this.waves) {
+      const g = gridGeometry({ ...this.O, flags: new Uint8Array(nx * ny) }), low = (i) => ground[i] < 90, q = g.index.array, keep = [];
+      for (let k = 0; k < q.length; k += 3) if (low(q[k]) || low(q[k + 1]) || low(q[k + 2])) keep.push(k);
+      const ix = new Uint32Array(keep.length * 3);
+      keep.forEach((k, n) => { ix[n * 3] = q[k]; ix[n * 3 + 1] = q[k + 1]; ix[n * 3 + 2] = q[k + 2]; });
+      g.setIndex(new THREE.BufferAttribute(ix, 1));
+      this.waveTex = new THREE.DataTexture(map, nx, ny, THREE.RGFormat, THREE.FloatType);
+      this.waves = new THREE.Mesh(g, new THREE.ShaderMaterial({
+        uniforms: this.seaUni,
+        vertexShader: `${WAVE_GLSL} varying vec3 vP,vG; varying float vH;
+          void main(){ float s=texelFetch(uWave,ivec2(gl_VertexID%${nx},gl_VertexID/${nx}),0).r;
+            vec4 w=modelMatrix*vec4(position.x,s,position.z,1.); vP=w.xyz; vH=9.; vG=waveAt(vP.xz); gl_Position=projectionMatrix*viewMatrix*w; }`,
+        fragmentShader: waterFS(`vec2 P=vP.xz; float vD=vH; if(${WIN}) discard;`, "1."),
+      }));
+      this.waves.frustumCulled = false;
+      this.moving.add(this.waves);
+    }
+    const old = this.waveTex.image.data === map ? null : this.waveTex.image.data;
+    this.waveTex.image.data = map; this.waveTex.needsUpdate = true;
+    U.uWave.value = this.waveTex; U.uWaveOn.value = 1; this.waves.visible = true;
+    return old; // can be filled again
+  }
+  hideWave() { U.uWaveOn.value = 0; if (this.waves) this.waves.visible = false; }
   // Damage of the far boxes: only a colour, and lower when collapsed
   at(i, e) { const o = this.moving.position; return [this.O.tall[i * 7] - 32000 + o.x - e.x, this.O.tall[i * 7 + 1] - 24000 + o.z - e.z]; }
   raise(i, l) { if (l > this.level[i]) { this.level[i] = l; this.levels.needsUpdate = true; } }
@@ -189,16 +263,50 @@ export class Backdrop {
     while (a < b) { const m = (a + b) >> 1; if (this.size[m] >= s) a = m + 1; else b = m; }
     this.far.count = a;
   }
-  place(R) { this.moving.position.set(832000 - R.west - R.w / 2, 0, R.south + R.d / 2 - 824000); }
+  place(R) { this.moving.position.set(832000 - R.west - R.w / 2, 0, R.south + R.d / 2 - 824000); U.uHome.value.set(this.moving.position.x, this.moving.position.z); }
   height(E, N) {
     const c = Math.floor((E - 800000) / 80), r = Math.floor((848000 - N) / 80);
     return c < 0 || r < 0 || c >= 800 || r >= 600 ? null : this.O.ground[r * 800 + c];
   }
 }
 
+// Tunnel entrances, and the way of the tunnels: hidden by the ground, or drawn through it when asked for
+function tunnelMeshes({ tubes, gates }) {
+  const mesh = (p, colour, m) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3));
+    if (colour) { g.setAttribute("color", new THREE.Float32BufferAttribute(colour, 3)); g.computeVertexNormals(); }
+    const o = new THREE.Mesh(g, m);
+    o.frustumCulled = false;
+    return o;
+  };
+  const p = [], c = [], quad = (q, a, b, d, e, s) => { for (const v of [a, b, d, a, d, e]) q.push(...v); if (s) for (let k = 0; k < 6; k++) c.push(s, s, s * 1.02); };
+  for (const [x, z, y, a, w] of gates) { // a sloping block that runs back into the hill, with a dark opening in front
+    const ox = Math.cos(a), oz = -Math.sin(a), W = w / 20 + 1.6, H = 6.6;
+    const at = (out, side, up) => [x / 10 - 32000 + ox * out - oz * side, y / 10 + up, z / 10 - 24000 + oz * out + ox * side];
+    quad(p, at(0, -W, -3), at(0, W, -3), at(0, W, H), at(0, -W, H), 0.62);
+    quad(p, at(0, -W, H), at(0, W, H), at(-26, W, -1), at(-26, -W, -1), 0.6);
+    for (const s of [-W, W]) quad(p, at(0, s, -3), at(0, s, H), at(-26, s, -1), at(-26, s, -3), 0.55);
+    quad(p, at(0.12, 1.1 - W, -0.5), at(0.12, W - 1.1, -0.5), at(0.12, W - 1.1, H - 1.4), at(0.12, 1.1 - W, H - 1.4), 0.035);
+  }
+  const doors = mesh(p, c, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true })), t = [];
+  for (const q of tubes) {
+    const W = q[0] / 20 + 2, n = (q.length - 1) / 3, at = (i) => [q[1 + i * 3] / 10 - 32000, q[3 + i * 3] / 10 + 3, q[2 + i * 3] / 10 - 24000], e = [];
+    for (let i = 0; i < n; i++) {
+      const a = at(Math.max(0, i - 1)), b = at(Math.min(n - 1, i + 1)), l = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1, sx = (-(b[2] - a[2]) / l) * W, sz = ((b[0] - a[0]) / l) * W, m = at(i);
+      e.push([[m[0] - sx, m[1], m[2] - sz], [m[0] + sx, m[1], m[2] + sz]]);
+      if (i) quad(t, e[i - 1][0], e[i - 1][1], e[i][1], e[i][0]);
+    }
+  }
+  const ways = mesh(t, null, new THREE.MeshBasicMaterial({ color: 0x0b8fa8, transparent: true, opacity: 0.75, depthTest: false, side: THREE.DoubleSide }));
+  ways.renderOrder = 5; ways.visible = false;
+  return [doors, ways];
+}
+
 // Around the camera, beyond the active area: every building and the full terrain, streamed in 1 km tiles.
 // Explosions and earthquakes damage these too, but without the falling-block physics. Each building is dropped once it is too far away to make out.
 const CLOSE = 1800; // metres within which buildings have their real shape
+const QUAY = new THREE.MeshLambertMaterial({ color: 0x7d7c77, side: THREE.DoubleSide, flatShading: true }); // sea walls
 const REACH = 10500, DROP = 12500, FAINT = 0.0005; // metres, metres, metres of size per metre of distance
 export class Surroundings {
   constructor(back) {
@@ -232,7 +340,7 @@ export class Surroundings {
     m.onBeforeCompile = (sh) => {
       share(sh); Object.assign(sh.uniforms, this.uni, { uState: { value: tex } });
       sh.vertexShader = sh.vertexShader.replace("#include <common>", `#include <common>
-        attribute float bid; uniform highp sampler2D uState; uniform float uClock,uSea,uExag; uniform vec2 uBank[${BANK}]; varying vec3 vInfo; ${QUAKE_GLSL}
+        attribute float bid; uniform highp sampler2D uState; uniform float uClock,uSea,uExag; uniform vec2 uBank[${BANK}]; varying vec3 vInfo; uniform highp sampler2D uWave; uniform float uWaveOn; uniform vec2 uHome; ${QUAKE_GLSL}
         float hsh(vec3 p){return fract(sin(dot(p,vec3(12.99,78.23,37.72)))*43758.5453);}
         vec4 st(int k){int i=int(bid+.5)*4+k; return texelFetch(uState,ivec2(i%${TW},i/${TW}),0);}
         float fallen(float since,float h){ float T=.8+sqrt(h/4.905)*1.25, s=max(uClock-since,0.)/T; return min(1.,s*s); }`)
@@ -250,27 +358,31 @@ export class Surroundings {
         q=vec3(a.x+rel.x, a.z+yy-(e.y>0.?e.y*fallen(e.z,e.w):0.), a.y+rel.y);
         q.y+=quakeLift((modelMatrix*vec4(a.x*10.,0.,a.y*10.,1.)).xz);
         vec3 transformed=q*10.;
-        float wet=b.w>2.5?0.:uSea-max(a.z,0.); // the sea is flat out here
-        vInfo=vec3(c.x>0.?c.x*min(1.,p*3.):(uSea>1.6&&wet>.3?-wet:0.),f,b.z);`);
+        float sea=uSea; if(uWaveOn>.5) sea=texelFetch(uWave,ivec2(clamp(((modelMatrix*vec4(a.x*10.,0.,a.y*10.,1.)).xz-uHome+vec2(32000.,24000.))/80.,vec2(0.),vec2(799.,599.))),0).r;
+        float wet=b.w>2.5?0.:sea-max(a.z,0.); // out here there is only the coarse map of the water
+        vInfo=vec3(c.x>0.?c.x*min(1.,p*3.):(sea>1.6&&wet>.3?-wet:0.),f,b.z);`);
       sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n varying vec3 vInfo;")
         .replace("#include <color_fragment>", WALL_COLOUR);
     };
     return m;
   }
-  landMaterial(shade) {
+  landMaterial(shade, bumps) {
     const m = new THREE.MeshLambertMaterial();
     m.onBeforeCompile = (sh) => {
-      share(sh); sh.uniforms.uShade = { value: shade };
+      share(sh); sh.uniforms.uShade = { value: shade }; sh.uniforms.uRelief = { value: bumps };
       sh.vertexShader = sh.vertexShader.replace("#include <common>", `#include <common>\n varying vec3 vL,vW; varying float vUp; ${QUAKE_GLSL}`)
         .replace("#include <begin_vertex>", "#include <begin_vertex>\n vL=position*.1; vUp=normal.y; vW=(modelMatrix*vec4(position,1.)).xyz; transformed.y+=quakeLift(vW.xz)*10.;");
-      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vL,vW; varying float vUp; uniform sampler2D uShade; ${MARKS_DECL}`)
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vL,vW; varying float vUp; uniform sampler2D uShade,uRelief; ${ROAD_DECL} ${MARKS_DECL} ${LAND}`)
         .replace("#include <color_fragment>", `
-          float hill=smoothstep(14.,70.,vL.y)*.75+smoothstep(.96,.8,vUp)*.35;
-          vec3 col=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));
-          col=mix(col,vec3(.30,.31,.28),smoothstep(1.5,-1.,vL.y));
+          vec4 marks=texture2D(uShade,vL.xz*.001+.5); if(marks.b<.502) discard;
+          vec4 rl=texture2D(uRelief,vL.xz*.001+.5); vec3 slope=vec3(rl.r*2.-1.,0.,rl.g*2.-1.); slope.y=sqrt(max(.02,1.-dot(slope,slope)));
+          vec2 hk=vW.xz-uHome; float mpx=length(fwidth(vW.xz));
+          vec3 col=landColour(vL.y,slope.y,rl.b*2.-1.,hk,mpx);
+          ${road("marks.g")}
           ${SCORCH}
           diffuseColor.rgb=col;`)
         .replace("#include <opaque_fragment>", `${MARKS}\n outgoingLight=o;\n #include <opaque_fragment>`)
+        .replace("#include <normal_fragment_maps>", "normal=normalize((viewMatrix*vec4(slope,0.)).xyz);")
         .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\n reflectedLight.directDiffuse*=texture2D(uShade,vL.xz*.001+.5).r;");
     };
     return m;
@@ -299,16 +411,22 @@ export class Surroundings {
       Object.assign(t, { real: d.shapes, asked: false, sizes: d.sizes, ends: d.ends });
       return;
     }
-    const shade = new THREE.DataTexture(d.shade, 400, 400, THREE.RedFormat);
+    const shade = new THREE.DataTexture(d.shade, 400, 400), bumps = new THREE.DataTexture(d.relief, 200, 200);
+    bumps.magFilter = THREE.LinearFilter; bumps.minFilter = THREE.LinearMipmapLinearFilter; bumps.generateMipmaps = true; bumps.needsUpdate = true;
     shade.magFilter = THREE.LinearFilter; shade.minFilter = THREE.LinearMipmapLinearFilter; shade.generateMipmaps = true; shade.needsUpdate = true;
     const g = new THREE.BufferGeometry(), lp = new THREE.InterleavedBuffer(d.land, 4);
     g.setAttribute("position", new THREE.InterleavedBufferAttribute(lp, 3, 0));
     g.setAttribute("normal", new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(d.normal, 4), 3, 0, true));
     g.setIndex(this.grids[0]);
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 3500, 0), 9500); // decimetres
-    const land = new THREE.Mesh(g, this.landMaterial(shade)), B = this.stateOf(t, d.meta), walls = new THREE.Mesh(this.wallGeometry(d), this.wallMaterial(B.tex));
+    const land = new THREE.Mesh(g, this.landMaterial(shade, bumps)), B = this.stateOf(t, d.meta), walls = new THREE.Mesh(this.wallGeometry(d), this.wallMaterial(B.tex));
     walls.renderOrder = -1;
-    Object.assign(t, { ready: true, B, real: d.shapes, land, walls, shade, sizes: d.sizes, ends: d.ends, y: d.land });
+    if (d.quay.length) {
+      const q = new THREE.BufferGeometry(); q.setAttribute("position", new THREE.BufferAttribute(d.quay, 3));
+      q.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 7500);
+      t.quay = new THREE.Mesh(q, QUAY); t.quay.position.set(t.x, 0, t.z); t.quay.scale.setScalar(0.1); this.group.add(t.quay);
+    }
+    Object.assign(t, { bumps, ready: true, B, real: d.shapes, land, walls, shade, sizes: d.sizes, ends: d.ends, y: d.land });
     for (const m of [land, walls]) { m.position.set(t.x, 0, t.z); m.scale.setScalar(0.1); m.visible = false; this.group.add(m); }
     this.back.mask.image.data[t.k] = 255; this.back.mask.needsUpdate = true;
   }
@@ -396,7 +514,8 @@ export class Surroundings {
     if (!t.ready) return;
     this.group.remove(t.land, t.walls);
     t.land.geometry.setIndex(null); // the grid is shared, keep it
-    t.land.geometry.dispose(); t.walls.geometry.dispose(); t.land.material.dispose(); t.walls.material.dispose(); t.shade.dispose(); t.B.tex.dispose();
+    t.land.geometry.dispose(); t.walls.geometry.dispose(); t.land.material.dispose(); t.walls.material.dispose(); t.shade.dispose(); t.bumps.dispose(); t.B.tex.dispose();
+    if (t.quay) { this.group.remove(t.quay); t.quay.geometry.dispose(); }
     this.back.mask.image.data[t.k] = 0; this.back.mask.needsUpdate = true;
   }
   update(camera, R) {
@@ -420,13 +539,14 @@ export class Surroundings {
       if (w.jobs >= 2) break;
       w.jobs++; this.busy++;
       if (t.ready) t.asked = true; else this.tiles.set(t.id, { ...t, ready: false });
-      w.postMessage({ id: t.id, shapes: !!shapes, only: !!t.ready });
+      w.postMessage({ id: t.id, shapes: !!shapes, only: !!t.ready, version: map.version });
     }
     this.waiting = want.length; this.back.cull(cy);
     for (const t of this.tiles.values()) {
       if (!t.ready) continue;
       const show = !inside(t), d = Math.max(0, Math.hypot(t.x - cx, cy, t.z - cz) - 700);
       t.land.visible = show;
+      if (t.quay) t.quay.visible = show && d < 6000;
       const s = this.grids[d < 2500 ? 0 : d < 5500 ? 1 : 2];
       if (t.land.geometry.index !== s) t.land.geometry.setIndex(s);
       let a = 0, b = t.sizes.length;
@@ -444,16 +564,19 @@ export class Surroundings {
 }
 
 const SUN = new THREE.Vector3(1600, 2600, 1500).normalize();
-const waterFS = (first, alpha) => `uniform float uTime; uniform vec3 uSun; varying vec3 vP; varying float vD;
+const waterFS = (first, alpha) => `uniform float uTime; uniform vec3 uSun; uniform sampler2D uCoast; uniform float uWaveOn; uniform vec2 uHome; varying vec3 vP,vG; varying float vH;
   void main(){ ${first}
     vec2 p=mod(vP.xz,62831.853); float t=uTime, dist=distance(cameraPosition,vP), far=1./(1.+dist*dist*.0000008);
     vec2 w=vec2(cos(p.x*.11+t*1.3+sin(p.y*.07))+.6*cos(p.x*.23-p.y*.19+t*2.1), cos(p.y*.13-t*1.1+sin(p.x*.06))+.6*cos(p.y*.27+p.x*.17-t*1.8));
-    vec3 n=normalize(vec3(w.x*.035*far,1.,w.y*.035*far));
+    vec3 n=normalize(vec3(w.x*.035*far-vG.x*14.,1.,w.y*.035*far-vG.y*14.)); // a tsunami is shaded steeper than it is
     vec3 v=normalize(cameraPosition-vP);
     float fr=pow(1.-max(dot(n,v),0.),4.), sp=pow(max(dot(reflect(-uSun,n),v),0.),90.);
     float k=1.-exp(-vD*.45);
     vec3 c=mix(vec3(.33,.50,.55),vec3(.05,.22,.34),k);
+    float steep=length(vG.xy), lace=.5+.25*sin(p.x*.09+w.y*1.7+t*.7)+.25*sin(p.y*.11-w.x*1.9);
+    c=mix(c,vec3(.20,.50,.56),clamp(vG.z*.11,0.,.75)); c*=1.-clamp(-vG.z*.12,0.,.45);
     c=mix(c,vec3(.45,.57,.66),fr*.6)+sp*.35;
+    c=mix(c,vec3(.90,.94,.95),smoothstep(.012,.040,steep*step(0.,vG.z)*(.5+lace))*.85);
     c=mix(c,vec3(.80,.88,.90),(1.-smoothstep(.02,.35,vD))*.45);
     c=mix(c,vec3(.423,.485,.533),smoothstep(16000.,110000.,dist));
     gl_FragColor=vec4(c,${alpha});
@@ -485,27 +608,34 @@ export function gridGeometry(R, y) {
   return g;
 }
 
+const quad = (a, i) => { const p = a.slice(i, i + 3), q = a.slice(i + 3, i + 6), c = [p[0], -4, p[2]], d = [q[0], -4, q[2]]; return [...p, ...c, ...q, ...q, ...c, ...d]; };
 export class Terrain {
   constructor(R) {
-    this.R = R; this.y = R.ground.slice();
+    this.R = R; this.y = R.shape.slice(); // the land carries on a little into the sea; the shader cuts it off along the coast
     const g = (this.geo = gridGeometry(R, this.y));
     g.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(this.y.length * 3), 3));
     this.normals(0, R.ny);
     const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const smooth = { magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true, anisotropy: 4, needsUpdate: true };
+    const bumps = (this.bumps = new THREE.DataTexture(relief(R.shape.map((v) => v * 10), R.nx, R.ny), R.nx, R.ny));
+    this.coast = new THREE.DataTexture(R.coast, ROAD_PIXELS * 4, ROAD_PIXELS * 3, THREE.RedFormat);
+    Object.assign(bumps, smooth); Object.assign(this.coast, smooth);
+    const P = ROAD_PIXELS, ways = (this.ways = new THREE.DataTexture(R.roads, P * 4, P * 3, THREE.RedFormat));
+    Object.assign(ways, smooth);
     mat.onBeforeCompile = (sh) => {
-      share(sh);
+      share(sh); sh.uniforms.uWays = { value: ways }; sh.uniforms.uRelief = { value: bumps }; sh.uniforms.uCoast = { value: this.coast };
       sh.vertexShader = sh.vertexShader
         .replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp;${QUAKE_GLSL}`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vW=position; vUp=normal.y; transformed.y+=quakeLift(position.xz);`);
       sh.fragmentShader = sh.fragmentShader
         .replace("#include <common>", `#include <common>
-          varying vec3 vW; varying float vUp;
-          ${MARKS_DECL}`)
+          varying vec3 vW; varying float vUp; uniform sampler2D uWays,uRelief,uCoast;
+          ${ROAD_DECL} ${MARKS_DECL} ${LAND}`)
         .replace("#include <color_fragment>", `
-          float hill=smoothstep(14.,70.,vW.y)*.75+smoothstep(.96,.8,vUp)*.35;
-          vec3 col=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));
-          col=mix(col,vec3(.30,.31,.28),smoothstep(1.5,-1.,vW.y));
+          vec2 uv=vW.xz/vec2(4000.,3000.)+.5; if(texture2D(uCoast,uv).r<.502) discard;
+          vec3 col=landColour(vW.y,vUp,texture2D(uRelief,uv).b*2.-1.,vW.xz-uHome,length(fwidth(vW.xz)));
+          ${road("texture2D(uWays,uv).r")}
           ${SCORCH}
           diffuseColor.rgb=col;`)
         .replace("#include <opaque_fragment>", `
@@ -517,13 +647,15 @@ export class Terrain {
     this.mesh.receiveShadow = this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
     this.group = new THREE.Group();
-    this.group.add(this.mesh, this.skirt());
+    const q = new THREE.BufferGeometry(); q.setAttribute("position", new THREE.Float32BufferAttribute(R.quay.flatMap((_, i, a) => (i % 6 ? [] : quad(a, i))), 3));
+    this.quay = new THREE.Mesh(q, QUAY);
+    this.group.add(this.mesh, this.skirt(), this.quay);
   }
 
   skirt() { // wall down from the edge, to close the seam
     const { R } = this, p = [], bottom = -25, ix = [];
     const edge = [];
-    const at = (r, c) => edge.push([(c + 0.5) * R.cell - R.w / 2, this.y[r * R.nx + c], (r + 0.5) * R.cell - R.d / 2]);
+    const at = (r, c) => edge.push([(c + 0.5) * R.cell - R.w / 2, R.ground[r * R.nx + c], (r + 0.5) * R.cell - R.d / 2]);
     for (let c = 0; c < R.nx; c++) at(0, c);
     for (let r = 0; r < R.ny; r++) at(r, R.nx - 1);
     for (let c = R.nx - 1; c >= 0; c--) at(R.ny - 1, c);
@@ -562,7 +694,7 @@ export class Terrain {
   }
 
   reset() {
-    this.y.set(this.R.ground);
+    this.y.set(this.R.shape);
     const P = this.geo.attributes.position;
     for (let i = 0; i < this.y.length; i++) P.array[i * 3 + 1] = this.y[i];
     P.needsUpdate = true; this.normals(0, this.R.ny);
@@ -571,9 +703,10 @@ export class Terrain {
   height(x, z) {
     const { nx, ny, cell, w, d } = this.R;
     const c = Math.floor((x + w / 2) / cell), r = Math.floor((z + d / 2) / cell);
-    return c < 0 || r < 0 || c >= nx || r >= ny ? null : this.y[r * nx + c];
+    return c < 0 || r < 0 || c >= nx || r >= ny ? null : this.R.flags[r * nx + c] & 1 ? -8 : this.y[r * nx + c];
   }
-  dispose() { this.geo.dispose(); }
+  solid() { return this.y.map((v, i) => (this.R.flags[i] & 1 ? -8 : v)); } // without the part that is only for drawing
+  dispose() { this.geo.dispose(); this.ways.dispose(); this.bumps.dispose(); this.coast.dispose(); this.quay.geometry.dispose(); }
 }
 
 // Smallest rectangle around a footprint, along one of its edges: x, z, base, height, width, depth, angle
@@ -591,7 +724,7 @@ function orientedBox(ring, base, h) {
   return best;
 }
 
-const TW = 128, TEXELS = 4; // per building: rest shape, sway+collapse+tint, tilt+drop+residual, spare
+const TW = 128, TEXELS = 4; // per building: rest shape, sway+collapse+tint, tilt+drop+residual, road deck
 export class Buildings {
   constructor(R, terrain) {
     this.R = R;
@@ -615,6 +748,7 @@ export class Buildings {
       this.cx[i] = (x0 + x1) / 2; this.cz[i] = (z0 + z1) / 2; this.size[i] = Math.hypot(x1 - x0, z1 - z0) / 2;
       this.base[i] = b.b; this.h[i] = Math.max(2, b.h); this.type[i] = b.t; this.parent[i] = b.p;
       this.rnd[i] = Math.max(-2.5, Math.min(2.5, Math.sqrt(-2 * Math.log(rand() + 1e-9)) * Math.cos(6.283 * rand())));
+      if (b.d) this.tex.image.data[(i * TEXELS + 3) * 4] = 1; // carries a road
       if (b.p >= 0) this.kids[b.p].push(i);
       this.ground[i] = b.p >= 0 ? this.base[b.p] : b.b;
       this.hs[i] = Math.max(3, this.h[i] + this.base[i] - this.ground[i]);
@@ -645,7 +779,7 @@ export class Buildings {
         float hsh(vec3 p){return fract(sin(dot(p,vec3(12.99,78.23,37.72)))*43758.5453);}
         vec4 st(int k){int i=int(bid+.5)*${TEXELS}+k; return texelFetch(uState,ivec2(i%${TW},i/${TW}),0);}`)
         .replace("#include <begin_vertex>", `
-        vec4 a=st(0), b=st(1), c=st(2);
+        vec4 a=st(0), b=st(1), c=st(2), dk=st(3);
         vec3 transformed=position;
         float y0=position.y-a.z, f=clamp(y0/a.w,0.,1.), p=b.z;
         float j=hsh(position), j2=hsh(position.zyx+3.1);
@@ -658,7 +792,7 @@ export class Buildings {
         rel+=b.xy*pow(f,1.4)*(1.-p);
         transformed=vec3(a.x+rel.x,a.z+yy+c.z+quakeLift(a.xy),a.y+rel.y);
         if(a.w<=0.) transformed=vec3(0.,-900.,0.); // replaced by physics blocks
-        vInfo=vec3(b.w,f,fract(bid*.6180339));`);
+        vInfo=vec3(b.w,f,dk.x>.5?2.:fract(bid*.6180339));`);
     };
     const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, flatShading: true });
     mat.onBeforeCompile = (sh) => {
@@ -805,15 +939,15 @@ export class Water {
     this.geo = new THREE.BufferGeometry();
     this.geo.setAttribute("position", terrain.geo.attributes.position); // share the grid
     this.geo.setIndex(terrain.geo.index);
-    this.uni = { uS: { value: this.tex }, uB: { value: this.bed }, uTime: { value: 0 }, uSun: { value: SUN } };
+    this.uni = { uS: { value: this.tex }, uB: { value: this.bed }, uTime: { value: 0 }, uSun: { value: SUN }, uCoast: { value: terrain.coast }, uWave: U.uWave, uWaveOn: U.uWaveOn, uHome: U.uHome };
     this.mesh = new THREE.Mesh(this.geo, new THREE.ShaderMaterial({
       uniforms: this.uni, transparent: true,
-      vertexShader: `uniform highp sampler2D uS,uB; varying vec3 vP; varying float vD;
+      vertexShader: `${WAVE_GLSL} uniform highp sampler2D uS,uB; varying vec3 vP,vG; varying float vH;
         void main(){ ivec2 q=ivec2(gl_VertexID%${R.nx},gl_VertexID/${R.nx});
-          float s=texelFetch(uS,q,0).r; vD=s-texelFetch(uB,q,0).r;
-          vP=vec3(position.x,s,position.z);
+          float s=texelFetch(uS,q,0).r; vH=s-texelFetch(uB,q,0).r;
+          vP=vec3(position.x,s,position.z); vG=waveAt(vP.xz);
           gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`,
-      fragmentShader: waterFS("if(vD<.02) discard;", "mix(mix(.55,.9,k),1.,smoothstep(6.,8.,vD))*smoothstep(.02,.12,vD)"),
+      fragmentShader: waterFS("float vD=texture2D(uCoast,vP.xz/vec2(4000.,3000.)+.5).r<.502?max(vH,3.):vH; if(vD<.02) discard;", "mix(mix(.55,.9,k),1.,smoothstep(6.,8.,vD))*smoothstep(.02,.12,vD)"),
     }));
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;

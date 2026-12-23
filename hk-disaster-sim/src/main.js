@@ -1,12 +1,12 @@
 import * as THREE from "three";
 import { MapControls } from "../lib/MapControls.js";
 import { loadOverview, loadArea, rim, Backdrop, Surroundings, Terrain, Buildings, Water, U } from "./world.js";
-import { PLACES, toGrid } from "./places.js";
 import { Effects, Blocks } from "./effects.js";
-import { cutBuilding, MAX as MAX_BLOCKS, STRIDE } from "./sim/rubble.js";
+import { CUT, cutBuilding, MAX as MAX_BLOCKS, STRIDE } from "./sim/rubble.js";
 import { Blast, overpressure, radiusFor, blastCapacity, blastLevel, craterRadius, fireballRadius } from "./sim/blast.js";
 import { Quake, quakeLevel } from "./sim/quake.js";
 import { MEAN_SEA } from "./sim/flood.js";
+import { uplift } from "./sim/tsunami.js";
 
 const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
 const renderer = new THREE.WebGLRenderer({ canvas: $("#view"), antialias: true, powerPreference: "high-performance" });
@@ -29,7 +29,7 @@ sun.shadow.bias = -0.0006; sun.shadow.normalBias = 1.5;
 scene.add(sun);
 const fx = new Effects(scene), blocks = new Blocks(scene, MAX_BLOCKS, STRIDE);
 
-const S = { mode: "flood", flood: "sea", blast: null, quake: null, target: new THREE.Vector2(), shake: 0, ratio: 1.5, slow: 0, run: 0, blocks: 0, awake: 0 };
+const S = { mode: "flood", flood: "sea", blast: null, quake: null, target: new THREE.Vector2(), shake: 0, ratio: 1.5, slow: 0, run: 0, line: [[838000, 802500], [853000, 806500]], end: null, epi: null, wave: false, blocks: 0, awake: 0 };
 let R, terrain, buildings, water, worker, surface, wetInfo = "", world, back, around, phys, loading = 0, pick = null;
 const val = (id) => +$("#" + id).value;
 const speed = () => 2 ** val("speed");
@@ -55,6 +55,14 @@ async function load(E, N, stay = false, quiet = false) {
     back.place(R);
     worker = new Worker(new URL("./flood.worker.js", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }) => {
+      if (data.map) { // tsunami, over the whole map
+        if (data.run !== S.run) { worker.postMessage({ spareMap: data.map }, [data.map.buffer]); return; }
+        const old = back.showWave(data.map);
+        if (old?.length) worker.postMessage({ spareMap: old }, [old.buffer]);
+        S.waveTime = data.t;
+        return;
+      }
+      if (data.calm) { if (data.run === S.run) { S.wave = false; back.hideWave(); refresh(); } return; }
       if (data.run !== S.run) { worker.postMessage({ spare: data.surface }, [data.surface.buffer]); return; } // from before a reset
       const old = surface; surface = data.surface; S.water = data;
       water.set(surface);
@@ -75,10 +83,10 @@ async function load(E, N, stay = false, quiet = false) {
       camera.position.set(x + 700, 900, z + (nearSeaNorth(E, N) ? -1500 : 1500));
     }
     aim(THREE.MathUtils.clamp(x, -1900, 1900), THREE.MathUtils.clamp(z, -1400, 1400));
+    if (S.epi && S.mode === "quake") aim(S.epi[0] - R.west - R.w / 2, R.south + R.d / 2 - S.epi[1]); // stays where it was put in the sea
     pick = null;
     renderer.shadowMap.needsUpdate = true;
     around.update(camera, R); buildings.detail(camera);
-    drawMini();
     loading = 2; $("#load").hidden = true;
   } catch (e) {
     console.error(e);
@@ -139,28 +147,36 @@ function shatter(i) { // returns false when there is no room: then the simple co
   const cause = { dx: b.tiltX[i] || Math.cos(a), dz: b.tiltZ[i] || Math.sin(a), ...p };
   if (Q) { cause.vx = Q.vx[i] * 3; cause.vz = Q.vz[i] * 3; }
   const box = b.box.subarray(i * 7, i * 7 + 7);
-  let list = cutBuilding(box, (x, z) => b.inside(i, x, z), whole ? budget : 60, cause, [b.sx[i], b.sz[i]], 0.42);
+  let list = cutBuilding(box, (x, z) => b.inside(i, x, z), whole ? budget : 60, cause, [b.sx[i], b.sz[i]], 1);
+  if (whole && p.kind === "blast" && p.near < 1) { // inside the fireball little is left but small pieces
+    const few = [];
+    for (let k = 0; k < list.length; k += CUT) if (Math.random() < 0.55) { const f = list.slice(k, k + CUT), s = 0.35 + 0.3 * Math.random(); for (let n = 3; n < 9; n++) f[n] *= n < 6 ? s : 1.3; f[12] *= 0.55; f[16] = 0; few.push(...f); }
+    list = Float32Array.from(few);
+  }
   if (!whole) { // badly damaged: a few pieces of the side break away
     const keep = [];
     for (let n = 0; n < 4; n++) {
-      const k = ((Math.random() * list.length) / 13 | 0) * 13, f = list.slice(k, k + 13);
-      if (f.length < 13) continue;
+      const k = ((Math.random() * list.length) / CUT | 0) * CUT, f = list.slice(k, k + CUT);
+      if (f.length < CUT) continue;
       const ox = f[0] - box[0], oz = f[2] - box[1], l = Math.hypot(ox, oz) || 1, out = Math.max(box[4], box[5]) * 0.5 + 2;
-      f[0] = box[0] + (ox / l) * out; f[2] = box[1] + (oz / l) * out; f[3] *= 0.5; f[4] *= 0.5; f[5] *= 0.5; f[6] = (ox / l) * 4; f[7] = 0; f[8] = (oz / l) * 4;
+      f[0] = box[0] + (ox / l) * out; f[2] = box[1] + (oz / l) * out; f[3] *= 0.5; f[4] *= 0.5; f[5] *= 0.5; f[6] = (ox / l) * 4; f[7] = 0; f[8] = (oz / l) * 4; f[16] = 0;
       keep.push(...f);
     }
     list = Float32Array.from(keep);
   }
-  S.pending = (S.pending ?? 0) + list.length / 13;
+  S.pending = (S.pending ?? 0) + list.length / CUT;
   breaking.push({ i, whole, list, angle: box[6] });
   return true;
 }
 
 function aim(x, z) {
   S.target.set(x, z);
-  const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell), o = buildings.owner[r * R.nx + c];
+  S.epi = null;
+  const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell), within = c >= 0 && r >= 0 && c < R.nx && r < R.ny, o = within ? buildings.owner[r * R.nx + c] : -1;
   const E = Math.round(R.west + x + R.w / 2), N = Math.round(R.south + R.d / 2 - z);
-  S.place = (o >= 0 && buildings.names[o]) || (R.flags[r * R.nx + c] & 1 ? "Harbour / sea" : `HK Grid ${E}, ${N}`);
+  const sea = within ? R.flags[r * R.nx + c] & 1 : back.height(E, N) < 0;
+  if (sea) S.epi = [E, N];
+  S.place = (o >= 0 && buildings.names[o]) || (sea ? "Harbour / sea" : `HK Grid ${E}, ${N}`);
   refresh();
 }
 
@@ -169,19 +185,68 @@ function refresh() { // labels and the marks on the ground
   $("#o-level").textContent = `${val("level").toFixed(1)} m`;
   $("#o-rain").textContent = `${val("rain")} mm/h`; $("#o-rad").textContent = `${val("rad")} m`;
   $("#o-tnt").textContent = t < 1000 ? `${t < 10 ? t.toFixed(1) : Math.round(t)} t` : `${(t / 1000).toFixed(1)} kt`;
-  $("#o-mag").textContent = val("mag").toFixed(1); $("#o-dep").textContent = `${val("dep")} km`;
+  $("#o-mag").textContent = val("mag").toFixed(1); $("#o-dep").textContent = `${val("dep")} km`; $("#o-wave").textContent = `${val("wave")} m`;
   $("#o-exag").textContent = `×${val("exag")}`; $("#o-speed").textContent = `×${speed()}`;
+  const word = (id, list) => { $(`#w-${id}`).textContent = list.find(([up]) => val(id) < up)[1]; };
+  word("level", [[2.7, "High tide"], [4.6, "Typhoon surge"], [10, "Ground floors"], [25, "Lower floors"], [99, "Far inland"]]);
+  word("rain", [[70, "Red rainstorm"], [120, "Black rainstorm"], [158, "Near the record"], [9999, "Above the record"]]);
+  word("wave", [[3, "Dangerous"], [10, "Major"], [20, "Devastating"], [99, "Extreme"]]);
+  word("tnt", [[1.3, "Large bomb"], [2.5, "Arms depot"], [3.2, "Port explosion"], [9, "Nuclear size"]]);
+  word("mag", [[5, "Light"], [6, "Moderate"], [7, "Strong"], [8, "Major"], [99, "Great"]]);
+  $$("input[type=range]").forEach((e) => e.style.setProperty("--p", `${((e.value - e.min) / (e.max - e.min)) * 100}%`));
+  document.body.dataset.now = m;
   $$("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === m));
   $$("[data-flood]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.flood === S.flood));
   $$("[data-for]").forEach((b) => (b.hidden = b.dataset.for !== m));
   $$("[data-sub]").forEach((b) => (b.hidden = b.dataset.sub !== S.flood));
-  $("#run").textContent = m === "flood" ? (S.flood === "sea" ? "Raise the sea" : "Start the rain") : m === "blast" ? "Detonate" : "Start shaking";
+  $("#run").textContent = m === "flood" ? (S.flood === "sea" ? "Raise the sea" : "Start the rain") : m === "wave" ? "Send the wave" : m === "blast" ? "Detonate" : "Start shaking";
   const sea = m === "flood" && S.flood === "sea";
-  U.uTarget.value.set(S.target.x, S.target.y, m === "blast" ? radiusFor(45, t) : m === "quake" ? 25 : val("rad"), sea || S.blast || S.quake ? 0 : 1);
+  U.uTarget.value.set(S.target.x, S.target.y, m === "blast" ? radiusFor(45, t) : m === "quake" ? 25 : val("rad"), sea || m === "wave" || S.blast || S.quake ? 0 : 1);
   U.uRings.value.set(m === "blast" ? radiusFor(22, t) : 0, m === "blast" ? radiusFor(10, t) : 0, 0);
-  $("#where").textContent = sea ? "Whole coastline" : `Target: ${S.place}`;
-  worker?.postMessage({ speed: (S.flood === "sea" ? 20 : 60) * speed() });
+  const L = S.line, far = Math.hypot(L[1][0] - L[0][0], L[1][1] - L[0][1]) / 1000, up = m === "quake" && S.epi && uplift(val("mag"), val("dep")).height;
+  $("#sets-off").textContent = up ? (up < 0.1 ? "In the sea, but too small or too deep to set off a tsunami." : `In the sea: this will also set off a tsunami, ${up.toFixed(1)} m high where it starts.`) : "";
+  $("#line").textContent = S.end ? "Now click the other end of the line." : "";
+  drawMarks();
+  $("#where").textContent = m === "wave" ? `Wave from a ${far.toFixed(1)} km line` : sea ? "Whole coastline" : `Target: ${S.place}`;
+  worker?.postMessage({ speed: (S.flood === "sea" || m === "wave" || S.wave ? 20 : 60) * speed() });
   phys.postMessage({ speed: speed() });
+}
+
+// The line of the tsunami, with an arrow the way it goes, and an epicentre in the sea
+const marks = new THREE.Group(), INK = new THREE.MeshBasicMaterial({ color: 0xff7a33, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false });
+function heading() { // from the middle of the line towards the active area
+  const [[a, b], [c, d]] = S.line, l = Math.hypot(c - a, d - b) || 1, n = [-(d - b) / l, (c - a) / l], m = [(a + c) / 2, (b + d) / 2];
+  const s = (R.west + R.w / 2 - m[0]) * n[0] + (R.south + R.d / 2 - m[1]) * n[1] < 0 ? -1 : 1;
+  return { m, n: [n[0] * s, n[1] * s] };
+}
+function drawMarks() {
+  if (!back) return;
+  for (const o of marks.children) o.geometry.dispose();
+  marks.clear();
+  const p = [], at = ([E, N]) => [E - 832000, 0, 824000 - N], flat = (pts) => { for (let i = 2; i < pts.length; i++) p.push(...at(pts[0]), ...at(pts[i - 1]), ...at(pts[i])); };
+  const wide = THREE.MathUtils.clamp(camera.position.length() * 0.004, 20, 160), band = ([a, b], [c, d]) => { const l = Math.hypot(c - a, d - b) || 1, x = (-(d - b) / l) * wide, y = ((c - a) / l) * wide; flat([[a + x, b + y], [c + x, d + y], [c - x, d - y], [a - x, b - y]]); };
+  const dot = ([E, N], r) => flat(Array.from({ length: 24 }, (_, i) => [E + r * Math.cos(i * 0.2618), N + r * Math.sin(i * 0.2618)]));
+  if (S.mode === "wave") {
+    if (S.end) dot(S.end, wide * 3);
+    else {
+      const { m, n } = heading(), go = (f, s) => [m[0] + (n[0] * f - n[1] * s) * wide, m[1] + (n[1] * f + n[0] * s) * wide];
+      band(...S.line); for (const e of S.line) dot(e, wide * 2);
+      band(m, go(12, 0)); flat([go(18, 0), go(11, 4.5), go(11, -4.5)]);
+    }
+  } else if (S.mode === "quake" && S.epi) {
+    dot(S.epi, wide * 2);
+    for (let i = 0; i < 48; i++) { const q = (k) => [S.epi[0] + wide * 7 * Math.cos(k * 0.1309), S.epi[1] + wide * 7 * Math.sin(k * 0.1309)]; band(q(i), q(i + 1)); }
+  }
+  if (p.length) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3)); const o = new THREE.Mesh(g, INK); o.frustumCulled = false; o.renderOrder = 3; marks.add(o); }
+  marks.position.y = (S.water?.level ?? MEAN_SEA) + (S.wave ? 45 : 3); // clear of the wave marks.wide = wide;
+}
+function setEnd(E, N) { // two clicks in the sea make the line
+  if (S.end && Math.hypot(E - S.end[0], N - S.end[1]) > 400) { S.line = [S.end, [E, N]]; S.end = null; } else S.end = [E, N];
+  refresh();
+}
+function sendWave(source) {
+  worker.postMessage({ wave: { ground: world.ground, nx: world.nx, ny: world.ny, cell: world.cell, x: R.west - 800000, y: 848000 - R.south - R.d, source } });
+  S.wave = true;
 }
 
 function run() {
@@ -190,6 +255,10 @@ function run() {
   if (S.mode === "flood") {
     if (S.flood === "sea") { worker.postMessage({ sea: val("level") }); $("#drain").hidden = false; }
     else worker.postMessage({ rain: [S.target.x + R.w / 2, S.target.y + R.d / 2, val("rad"), val("rain"), 3600] });
+  } else if (S.mode === "wave") {
+    const { m, n } = heading(), xy = ([E, N]) => [E - 800000, 848000 - N];
+    S.end = null;
+    sendWave({ height: val("wave"), line: S.line.flatMap(xy), toward: xy([m[0] + n[0] * 1000, m[1] + n[1] * 1000]) });
   } else if (S.mode === "blast") {
     if (S.blast) endBlast();
     const { x, y: z } = S.target, t = tonnes(), y = terrain.height(x, z) ?? 0;
@@ -197,7 +266,7 @@ function run() {
     // farthest first, so finished buildings can be popped off the end
     S.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).sort((a, b) => b[0] - a[0]);
     const cr = craterRadius(t);
-    if (cr > R.cell && y > 0.5) { terrain.crater(x, z, cr); phys.postMessage({ ground: terrain.y }); }
+    if (cr > R.cell && y > 0.5) { terrain.crater(x, z, cr); phys.postMessage({ ground: terrain.solid() }); }
     U.uScorch.value.set(x, z, fireballRadius(t) * 1.6);
     fx.explode(x, Math.max(y, MEAN_SEA), z, t, (a, b) => terrain.height(a, b));
     S.shake = Math.min(1, 0.25 + Math.log10(t + 1) * 0.2);
@@ -206,13 +275,15 @@ function run() {
     b.sx.fill(0); b.sz.fill(0);
     S.quake = new Quake(b, S.target.x, S.target.y, val("mag"), val("dep"));
     around.startQuake(S.quake);
+    const u = uplift(val("mag"), val("dep"));
+    if (S.epi && u.height >= 0.1) sendWave({ ...u, x: S.epi[0] - 800000, y: 848000 - S.epi[1] });
   }
   refresh();
 }
 function endBlast() { S.blast = null; U.uShock.value.w = 0; fx.shock(1, 0); }
 
 function clear() {
-  S.used = false; around.reset();
+  S.used = S.wave = false; back.hideWave(); around.reset();
   endBlast(); S.quake = null; S.shake = 0; U.uQuake.value.w = 0; U.uScorch.value.z = 0;
   fx.reset(); blocks.set([], 0); S.blocks = S.awake = S.pending = 0; breaking = []; wetInfo = ""; $("#drain").hidden = true;
 }
@@ -236,7 +307,10 @@ function simulate(dt) {
     while (q.length && q[q.length - 1][0] <= r) {
       const [d, i] = q.pop();
       const p = overpressure(d, B.tonnes), cap = blastCapacity(b.type[i], b.hs[i], b.rnd[i]);
-      b.hit(i, blastLevel(p, cap), b.cx[i] - B.x, b.cz[i] - B.z, Math.random() * 0.1, { kind: "blast", x: B.x, z: B.z, push: Math.min(38, 5 + (p / cap) * 5) });
+      const l = blastLevel(p, cap), near = d / (fireballRadius(B.tonnes) * 1.2), dx = b.cx[i] - B.x, dz = b.cz[i] - B.z;
+      // the front of a building bursts at once; the rest gives way a moment later
+      if (l > b.level[i] && b.type[i] < 3 && d < 3500) fx.facade(b.box.subarray(i * 7, i * 7 + 7), dx, dz, l, near < 1, b.parent[i] < 0 ? b.base[i] : b.ground[i]);
+      b.hit(i, l, dx, dz, near < 1 ? 0 : 0.08 + Math.random() * 0.4, { kind: "blast", x: B.x, z: B.z, near, push: Math.min(32, 5 + (p / cap) * 4) });
     }
     const s = Math.min(1, overpressure(r, B.tonnes) / 40);
     U.uShock.value.set(B.x, B.z, r, s); fx.shock(r, s);
@@ -277,14 +351,15 @@ function report() {
     for (let i = 0; i < surface.length; i++) if (!(R.flags[i] & 3)) { const d = surface[i] - R.ground[i]; if (d > 0.1) { area++; if (d > deep) deep = d; } }
     const wet = buildings.soak(surface, R.ground);
     buildings.write();
-    wetInfo = `Sea level: ${S.water.level.toFixed(1)} m${S.water.raining ? ", raining" : ""}\nStreets and land under water: ${((area * R.cell * R.cell) / 1e6).toFixed(2)} km²\nBuildings reached: ${wet.toLocaleString()}\nDeepest: ${deep.toFixed(1)} m\nFlood time: ${(S.water.t / 60).toFixed(1)} min`;
+    wetInfo = `${S.wave ? "Normal sea" : "Sea level"}: ${S.water.level.toFixed(1)} m${S.water.raining ? ", raining" : ""}\nLand flooded: ${((area * R.cell * R.cell) / 1e6).toFixed(2)} km²\nBuildings reached: ${wet.toLocaleString()}\nDeepest: ${deep.toFixed(1)} m\nFlood time: ${(S.water.t / 60).toFixed(1)} min`;
     out.push(wetInfo);
   }
-  if (S.quake) out.push(`Shaking: ${Math.min(S.quake.t, S.quake.seconds).toFixed(0)} of ${S.quake.seconds.toFixed(0)} s\nPeak ground acceleration: ${S.quake.pga.toFixed(2)} g`);
+  if (S.wave) out.push(`Highest sea here: ${(S.water.peak ?? S.water.level).toFixed(1)} m`);
+  if (S.quake) out.push(`Shaking: ${Math.min(S.quake.t, S.quake.seconds).toFixed(0)} of ${S.quake.seconds.toFixed(0)} s\nPeak shaking: ${S.quake.pga.toFixed(2)} g`);
   if (S.blast) out.push(`Shock front: ${Math.round(S.blast.r)} m`);
   if (S.blocks) out.push(`Falling blocks: ${S.awake.toLocaleString()} of ${S.blocks.toLocaleString()}`);
-  $("#extra").textContent = out.join("\n");
-  offerArea(); drawMini();
+  $("#extra").innerHTML = out.join("\n").split("\n").filter(Boolean).map((l) => { const [a, b] = l.split(": "); return `<div>${a}<b>${b}</b></div>`; }).join("");
+  offerArea();
 }
 
 function size() {
@@ -320,7 +395,7 @@ function frame(now) {
   S.shake *= Math.exp(-1.4 * real);
   camera.position.add(jolt); renderer.render(scene, camera); camera.position.sub(jolt);
   frames++;
-  if (now - tReport > 400) { tReport = now; report(); }
+  if (now - tReport > 400) { tReport = now; report(); if (marks.children.length) drawMarks(); }
   if (now - tAround > 150) { tAround = now; follow(now); around.update(camera, R); if (buildings.detail(camera)) renderer.shadowMap.needsUpdate = true; }
   if (now - since > 1000) { S.fps = (frames * 1000) / (now - since); $("#fps").textContent = `${S.fps.toFixed(0)} fps`; frames = 0; since = now; adapt(); }
 }
@@ -351,12 +426,12 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell);
     if (c < 0 || r < 0 || c >= R.nx || r >= R.ny) {
       const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
-      if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) !== null) { if (S.used) { pick = [E, N]; offerArea(); } else { $("#place").value = ""; load(E, N, true); } } return; }
+      if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) < 0 && S.mode === "wave") setEnd(E, N); else if (back.height(E, N) < 0 && S.mode === "quake") { pick = null; aim(x, z); offerArea(); } else if (back.height(E, N) !== null) { if (S.used) { pick = [E, N]; offerArea(); } else { load(E, N, true); } } return; }
       t += Math.max(4, (y - 960) * 0.8);
       continue;
     }
     const i = r * R.nx + c, own = buildings.owner[i];
-    if (y <= Math.max(terrain.y[i], MEAN_SEA) || (own >= 0 && buildings.level[own] < 4 && y <= buildings.top[i])) { pick = null; aim(x, z); offerArea(); return; }
+    if (y <= Math.max(R.flags[i] & 1 ? -8 : terrain.y[i], MEAN_SEA) || (own >= 0 && buildings.level[own] < 4 && y <= buildings.top[i])) { pick = null; if (S.mode !== "wave") aim(x, z); else if (R.flags[i] & 1) setEnd(R.west + R.w / 2 + x, R.south + R.d / 2 - z); offerArea(); return; }
     t += 2.5;
   }
 });
@@ -369,47 +444,19 @@ function offerArea() {
   S.offer = pick;
   $("#offer").hidden = !S.offer;
 }
-$("#offer button").addEventListener("click", () => { if (S.offer) { $("#place").value = ""; load(...S.offer, true); } });
+$("#offer button").addEventListener("click", () => { if (S.offer) { load(...S.offer, true); } });
 
-// Overview map
-const mini = $("#mini"), pic = document.createElement("canvas");
-function paintMini() {
-  const { nx, ny, ground: g } = world, x = pic.getContext("2d");
-  pic.width = nx; pic.height = ny;
-  const im = x.createImageData(nx, ny);
-  for (let i = 0; i < nx * ny; i++) {
-    const s = 1 + Math.max(-0.4, Math.min(0.4, ((g[i] - (g[i - 1] ?? g[i])) - (g[i] - (g[i - nx] ?? g[i]))) * 0.012));
-    const c = g[i] < 0 ? [38, 62, 82] : [104 * s, 116 * s, 104 * s];
-    im.data.set([...c, 255], i * 4);
-  }
-  x.putImageData(im, 0, 0);
-  x.fillStyle = "#d8d9da";
-  for (let k = 0; k < world.tall.length; k += 7) if (world.tall[k + 3] >= 25) x.fillRect(world.tall[k] / 80, world.tall[k + 1] / 80, 1.4, 1.4);
-}
-function drawMini() {
-  const x = mini.getContext("2d"), k = mini.width / 64000, ex = R.west + R.w / 2 - 800000, ey = 848000 - R.south - R.d / 2;
-  x.drawImage(pic, 0, 0, mini.width, mini.height);
-  x.strokeStyle = "#ff7a33"; x.lineWidth = 3;
-  x.strokeRect((ex - R.w / 2) * k, (ey - R.d / 2) * k, R.w * k, R.d * k);
-  x.fillStyle = "#fff"; x.beginPath(); x.arc((ex + camera.position.x) * k, (ey + camera.position.z) * k, 5, 0, 7); x.fill();
-}
-mini.addEventListener("click", (e) => {
-  const b = mini.getBoundingClientRect();
-  $("#place").value = "";
-  load(800000 + ((e.clientX - b.left) / b.width) * 64000, 848000 - ((e.clientY - b.top) / b.height) * 48000);
-});
-$("#place").addEventListener("change", (e) => { if (e.target.value) load(...toGrid(...e.target.value.split(",").map(Number))); });
-
-$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.mode; refresh(); }));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.mode; S.end = null; refresh(); }));
 $$("[data-flood]").forEach((b) => b.addEventListener("click", () => { S.flood = b.dataset.flood; refresh(); }));
 $$("[data-level]").forEach((b) => b.addEventListener("click", () => { $("#level").value = b.dataset.level; refresh(); }));
 $$("input[type=range]").forEach((e) => e.addEventListener("input", refresh));
 $("#run").addEventListener("click", run);
 $("#reset").addEventListener("click", reset);
 $("#drain").addEventListener("click", () => { worker.postMessage({ sea: MEAN_SEA }); $("#drain").hidden = true; });
+$("#tunnels").addEventListener("change", (e) => { back.tunnels[1].visible = e.target.checked; });
 $("#about-btn").addEventListener("click", () => $("#about").showModal());
 
-if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, scene, get around() { return around; }, camera, controls, renderer, aim, U, load, toGrid, fx, get b() { return buildings; }, get R() { return R; }, get surface() { return surface; } };
+if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, scene, get around() { return around; }, camera, controls, renderer, aim, U, load, fx, get b() { return buildings; }, get R() { return R; }, get surface() { return surface; } };
 
 (async () => {
   try {
@@ -417,12 +464,8 @@ if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, sc
     back = new Backdrop(world);
     around = new Surroundings(back);
     around.onCollapse = (x, y, z, size, h) => { if (Math.random() < 0.5 && Math.hypot(x - camera.position.x, z - camera.position.z) < 3000) fx.collapse(x, y, z, size, h); };
-    scene.add(back.group);
-    paintMini();
-    $("#place").innerHTML = `<option value="">Choose a place…</option>` + Object.entries(PLACES).map(([g, l]) =>
-      `<optgroup label="${g}">${l.map(([n, a, b]) => `<option value="${a},${b}">${n}</option>`).join("")}</optgroup>`).join("");
-    $("#place").selectedIndex = 1;
-    await load(...toGrid(...PLACES["Hong Kong Island"][0].slice(1)));
+    scene.add(back.group); back.moving.add(marks);
+    await load(834377, 816102); // Central
     requestAnimationFrame(frame);
   } catch (e) { console.error(e); $("#load").textContent = `Could not start (${e.message}).`; }
 })();

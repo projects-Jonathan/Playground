@@ -2,24 +2,29 @@
 
   python tools/build_tiles.py
 
-tiles/<E>_<N>.tile  gzip of: uint32 json length, buildings json (padded to 4 bytes),
-                    200 x 200 int16 ground height in dm (row 0 north, sea = -80),
+tiles/<E>_<N>.tile  gzip of: uint32 json length, json (padded to 4 bytes) with b = buildings, r = roads on the
+                    ground (width, then points, delta coded, dm),
+                    200 x 200 int16 ground height in dm (row 0 north, sea = -80, but the land carries on
+                    50 m into the sea, for the drawing to cut it off along the coastline),
                     200 x 200 uint8 flags: bit0 sea, bit1 blocked by a building,
+                    400 x 400 uint8 distance to the coastline, if the json has "c" (see coast.py),
                     then the shapes of the tile's bridges (type 3), if any (see simplify.mjs)
 shapes/<E>_<N>.shape  the real shapes of the buildings with "m" in that tile (see simplify.mjs)
                     <E>_<N> is the tile's south-west corner in km, HK1980 Grid
 overview.bin        gzip of: 800 x 600 int16 heights in dm on an 80 m grid (sea = -80), then
                     every solid building and long bridge as a box, biggest first, one field after the other (uint16): east, south
                     (m), base + 100 m, height, width, depth (dm), angle (1/10000 rad)
-index.json          tiles that exist, and counts
+roads.bin           gzip of: uint32 json length, json with the tunnels and their entrances, then 3200 x 2400 x 2 uint8:
+                    share of road and share of land in each 20 m square
+index.json          tiles that exist, counts, and a version number for the addresses of the files
 """
-import gzip, json, math, pickle, shutil, tempfile
+import gzip, json, math, pickle, shutil, sys, tempfile, time
 from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
-import shapes
+import coast, roads, shapes
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW, OUT = ROOT / "data-raw", ROOT / "data"
@@ -111,7 +116,14 @@ def street_level(z, sea, blds, west, north, new, old_sea):
         z = np.where(have, np.where(have, new, 0) * w + z * (1 - w), z)
     # DTM is in whole metres; remove the stair-steps, more strongly on hillsides
     hill = np.clip((z - 8) / 17, 0, 1)
-    z = nd.gaussian_filter(z, 1.0) * (1 - hill) + nd.gaussian_filter(z, 3.0) * hill
+    fine = nd.gaussian_filter(z, 0.5)
+    # (steep slopes hide the steps by themselves: keep their ridges and gullies)
+    gy, gx = np.gradient(nd.gaussian_filter(z, 2.5), CELL)
+    steep = np.clip((np.hypot(gx, gy) - 0.10) / 0.22, 0, 1)
+    z = nd.gaussian_filter(z, 1.0) * (1 - hill * (1 - steep)) + nd.gaussian_filter(z, 3.0) * hill * (1 - steep)
+    if have.any():  # the newer ground has no steps, but real cuttings and banks
+        k = nd.gaussian_filter(nd.binary_erosion(have, iterations=3).astype(np.float32), 2.0)
+        z = fine * k + z * (1 - k)
     num, den = np.zeros_like(z), np.zeros_like(z)
     for b in blds:
         if b["b"] is None or "p" in b:
@@ -158,9 +170,23 @@ def block(args):
     raw = np.array(dtm[r0:r1, c0:c1])
     raw[old_sea] = 0
     z = street_level(raw, sea, blds, west, north, newer_ground(west, north, sea.shape), old_sea)
+    line = coast.Coast(west, north - z.shape[0] * CELL, west + z.shape[1] * CELL, north)
+    paint, carries, doors = roads.lay(z, sea, west, north, crossings, shapes.load)
+    info = roads.lay.stats if paint else {}
+    lanes = {}
+    for w, p in paint:  # every tile gets the roads that reach into it
+        q = p[[0, -1]] if len(p) < 2 else p
+        lo, hi = q.min(0) - w, q.max(0) + w
+        for i in range(int((lo[0] - W0) // 1000), int((hi[0] - W0) // 1000) + 1):
+            for j in range(int((N0 - hi[1]) // 1000), int((N0 - lo[1]) // 1000) + 1):
+                lanes.setdefault((i, j), []).append((w, p))
+    doors = [d for d in doors if 0 <= d[0] - W0 - tx * 1000 < BLOCK * 1000 and 0 < N0 - ty * 1000 - d[1] <= BLOCK * 1000]
     # bridges are filed by their centre, in this block only
     blds += shapes.bridges(crossings, lambda c: 0 <= c[0] - W0 - tx * 1000 < BLOCK * 1000 and 0 < N0 - ty * 1000 - c[1] <= BLOCK * 1000,
                            lambda x, y: np.maximum(z[((north - y) / CELL).astype(int).clip(0, z.shape[0] - 1), ((x - west) / CELL).astype(int).clip(0, z.shape[1] - 1)], 0))
+    away, idx = nd.distance_transform_edt(sea, return_indices=True) if not sea.all() else (np.full(z.shape, 99.0), None)
+    drawn = np.where(sea & (away <= 10), z[tuple(idx)], z) if idx is not None else z
+    del away, idx
     k = SS / CELL
     home, draw = {}, {}
     for b in blds:
@@ -176,7 +202,7 @@ def block(args):
     for j in range(ty, min(ty + BLOCK, NR // T)):
         for i in range(tx, min(tx + BLOCK, NC // T)):
             a, b0 = j * T - r0, i * T - c0
-            g, s = z[a:a + T, b0:b0 + T], sea[a:a + T, b0:b0 + T]
+            g, s = drawn[a:a + T, b0:b0 + T], sea[a:a + T, b0:b0 + T]
             here = home.get((i, j), [])
             if s.all() and not here:
                 continue
@@ -230,6 +256,7 @@ def block(args):
                 if est: e["e"] = 1
                 if b["n"]: e["n"] = b["n"]
                 if b["k"] == "Bridge":
+                    if b["id"] in carries: e["d"] = 1
                     out.append(e)
                     _, x, y, w, d, ang = oriented_box(ring)
                     if min(w, d) < 60 < max(w, d):  # long and fairly straight: a thin deck in the far view
@@ -243,10 +270,23 @@ def block(args):
                     tall.append((x - W0, N0 - y, base, top - base, w, d, ang))
             cov = np.asarray(im, np.float32).reshape(T, SS, T, SS).mean((1, 3)) / 255
             flags = s.astype(np.uint8) | (((cov > 0.5) & ~s).astype(np.uint8) << 1)
+            ways = []
+            for w, p in lanes.get((i, j), []):
+                q = np.round((p - [X0, Y1]) * [10, -10]).astype(int)
+                # only the stretch that comes near this tile
+                a, c = np.minimum(q[:-1], q[1:]), np.maximum(q[:-1], q[1:])
+                hit = np.nonzero(((a < 10150) & (c > -150)).all(1))[0]
+                for run in np.split(hit, np.nonzero(np.diff(hit) > 1)[0] + 1) if len(hit) else []:
+                    ways.append([round(w * 10), *np.diff(q[run[0]:run[-1] + 2], axis=0, prepend=[[0, 0]]).ravel().tolist()])
+            out = dict(b=out, r=ways)
+            edge = line.field(X0, Y1)
+            if edge.any() and edge.min() < 255:
+                out["c"] = 1
             js = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
             js += b" " * (-len(js) % 4)
             body = (np.uint32(len(js)).tobytes() + js
-                    + np.round(g * 10).clip(-32768, 32767).astype("<i2").tobytes() + flags.tobytes())
+                    + np.round(g * 10).clip(-32768, 32767).astype("<i2").tobytes() + flags.tobytes()
+                    + (edge.tobytes() if "c" in out else b""))
             name = f"{800 + i}_{847 - j}"
             if decks:
                 with tempfile.TemporaryDirectory() as d:
@@ -262,7 +302,7 @@ def block(args):
     h, w = zz.shape[0] // 16 * 16, zz.shape[1] // 16 * 16
     ss = sea[a:a + h, b0:b0 + w].reshape(h // 16, 16, w // 16, 16).mean((1, 3))
     lz = np.where(sea[a:a + h, b0:b0 + w], 0, zz[:h, :w]).reshape(h // 16, 16, w // 16, 16).mean((1, 3)) / np.maximum(1 - ss, 1e-3)
-    return tx, ty, tiles, [f"{e}_{n}" for e, n, _ in real], tall, stats, np.where(ss > 0.5, SEABED, lz).astype(np.float32)
+    return tx, ty, tiles, [f"{e}_{n}" for e, n, _ in real], tall, stats, np.where(ss > 0.5, SEABED, lz).astype(np.float32), doors, info
 
 
 def extent(tx, ty, m=500):
@@ -311,20 +351,45 @@ if __name__ == "__main__":
         print(sum(pool.imap(sort_page, pages)), "buildings", flush=True)
         shaped = []
         ov = np.full((600, 800), SEABED, np.float32)
-        tiles, tall, st = [], [], [0, 0, 0, 0, 0, 0]
+        tiles, tall, doors, st = [], [], [], [0, 0, 0, 0, 0, 0]
         # blocks are 2000 cells = 125 overview cells
-        for tx, ty, tl, sh, tt, s, o in pool.imap_unordered(stored_block, [(tmp, *j) for j in jobs], 1):
+        for tx, ty, tl, sh, tt, s, o, dd, info in pool.imap_unordered(stored_block, [(tmp, *j) for j in jobs], 1):
             y, x = ty * T // 16, tx * T // 16
             ov[y:y + o.shape[0], x:x + o.shape[1]] = o
+            doors += dd
             tiles += tl; shaped += sh; tall += tt
             st = [st[0] + s[0], st[1] + s[1], max(st[2], s[2]), st[3] + s[3], st[4] + s[4], st[5] + s[5]]
-            print(f"block {tx},{ty}: {s[0]} buildings, {s[3]} with a real shape", flush=True)
+            print(f"block {tx},{ty}: {s[0]} buildings, {s[3]} with a real shape {info}", flush=True)
+    def bed(p):  # ground height at some points, from the finished tiles
+        res = np.full(len(p), SEABED)
+        km = np.floor(p / 1000).astype(int)
+        for e, n in np.unique(km, axis=0).tolist():
+            f, m = OUT / "tiles" / f"{e}_{n}.tile", (km == [e, n]).all(1)
+            if f.exists():
+                b = gzip.decompress(f.read_bytes())
+                dm = np.frombuffer(b, "<i2", T * T, 4 + int(np.frombuffer(b, "<u4", 1)[0])).reshape(T, T)
+                sea = np.frombuffer(b, np.uint8, T * T, 4 + int(np.frombuffer(b, "<u4", 1)[0]) + T * T * 2).reshape(T, T) & 1
+                dm = np.where(sea, SEABED * 10, dm)
+                res[m] = dm[((n * 1000 + 1000 - p[m, 1]) / CELL).astype(int).clip(0, T - 1), ((p[m, 0] - e * 1000) / CELL).astype(int).clip(0, T - 1)] / 10
+        return res
+    flat = lambda q: np.round((q - [W0, N0, 0]) * [10, -10, 10]).astype(int)
+    tubes = [[round(w * 10), *flat(p).ravel().tolist()] for w, p in roads.tunnels(doors, bed)]
+    gates = [[*flat(np.array(d[:3])).tolist(), round(d[3], 3), round(d[4] * 10)] for d in doors]
+    net = roads.Network(W0, 8e5, 864000, N0)
+    m = net.at >= 0  # share of each 20 m square that is road, for the view from far away
+    cover = np.zeros((2400, 3200), np.float32)
+    np.add.at(cover, (((N0 - net.p[m, 1]) / 20).astype(int).clip(0, 2399), ((net.p[m, 0] - W0) / 20).astype(int).clip(0, 3199)), net.width[net.line[m]] * roads.STEP / 400)
+    shore = np.load(RAW / "hk_land.npy", mmap_mode="r")[:9600, :12800].reshape(2400, 4, 3200, 4).mean((1, 3))
+    shore = (shore * 255).astype(np.uint8)
+    js = json.dumps(dict(tubes=tubes, gates=gates), separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    (OUT / "roads.bin").write_bytes(gzip.compress(np.uint32(len(js)).tobytes() + js + np.stack([(cover.clip(0, 1) * 255).astype(np.uint8), shore], 2).tobytes(), 9))
     far = np.array(tall, float)
     size = np.maximum(far[:, 3], np.minimum(60, np.hypot(far[:, 4], far[:, 5]) / 30))  # as in tile.worker.js
     far = np.round((far[np.argsort(-size)] + [0, 0, 100, 0, 0, 0, 0]) * [1, 1, 10, 10, 10, 10, 10000]).clip(0, 65535).astype("<u2")
     (OUT / "overview.bin").write_bytes(gzip.compress(
         np.round(ov * 10).astype("<i2").tobytes() + far.T.tobytes(), 9))
-    (OUT / "index.json").write_text(json.dumps(dict(tiles=tiles, shapes=shaped, buildings=st[0], estimated=st[1], shaped=st[3], tall=len(tall), bridges=st[5])))
+    (OUT / "index.json").write_text(json.dumps(dict(tiles=tiles, shapes=shaped, buildings=st[0], estimated=st[1], shaped=st[3], tall=len(tall), bridges=st[5], v=int(time.time()))))
     mb = sum(f.stat().st_size for f in OUT.rglob("*") if f.is_file()) / 1e6
     print(f"{len(tiles)} tiles, {mb:.0f} MB, {st[0]} buildings, {st[1]} heights estimated, tallest {st[2]:.0f} m, {len(tall)} in far view, "
           f"{st[3]} real shapes, {st[4]} triangles, {st[5]} bridges")

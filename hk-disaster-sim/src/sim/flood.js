@@ -14,10 +14,12 @@ export class Flood {
     this.h = new Float32Array(n);
     this.qx = new Float32Array(n); // flow between cell i and i+1, m2/s
     this.qy = new Float32Array(n); // flow between cell i and i+nx
+    this.th = TH; this.n2 = N2;
     this.reset();
   }
 
   reset() {
+    this.wave = null;
     this.h.fill(0); this.qx.fill(0); this.qy.fill(0);
     this.t = 0; this.level = MEAN_SEA; this.goal = MEAN_SEA; this.rate = 0.05;
     this.rain = null; this.hmax = 0.1; this.running = false;
@@ -38,6 +40,41 @@ export class Flood {
   applySea() {
     const { h, z, sea, level } = this;
     for (let i = 0; i < h.length; i++) if (sea[i]) h[i] = level - z[i];
+  }
+
+  // A tsunami on the large map (see tsunami.js) sets the sea level here. x, y = this grid's north-west corner on that map, m.
+  setWave(wave, x, y) {
+    const { nx, ny, sea } = this, cells = [];
+    for (let i = 0; i < nx * ny; i++) if (sea[i]) cells.push(i);
+    this.wave = { of: wave, x, y, cells: Int32Array.from(cells), a: new Float32Array(cells.length).fill(this.level), b: new Float32Array(cells.length).fill(this.level), from: 0, to: 0, t: 0 };
+    this.peak = this.level; this.running = true;
+  }
+
+  applyWave(dt) {
+    const w = this.wave, W = w.of, { h, z, nx, cell, wall, level, open, edge } = this;
+    w.t += dt;
+    while (w.to < w.t) { // the sea level at every sea cell, before and after a step of the large map
+      const old = w.a; w.a = w.b; w.b = old; w.from = w.to; w.to += W.step(2.4);
+      for (let k = 0; k < w.cells.length; k++) {
+        const i = w.cells[k], X = Math.max(0, Math.min(W.nx - 1.001, (w.x + (i % nx + 0.5) * cell) / W.cell - 0.5)), Y = Math.max(0, Math.min(W.ny - 1.001, (w.y + (((i / nx) | 0) + 0.5) * cell) / W.cell - 0.5));
+        const c = X | 0, r = Y | 0, u = X - c, v = Y - r, j = r * W.nx + c;
+        const e = (W.eta(j) * (1 - u) + W.eta(j + 1) * u) * (1 - v) + (W.eta(j + W.nx) * (1 - u) + W.eta(j + W.nx + 1) * u) * v;
+        w.b[k] = e;
+      }
+      if (w.b.length) { // the highest 1% of the sea here: single spots in narrow inlets go much higher
+        const some = new Float32Array(Math.ceil(w.b.length / 37)).map((_, k) => w.b[k * 37]).sort();
+        this.peak = Math.max(this.peak, some[Math.floor(some.length * 0.99)]);
+      }
+    }
+    const f = (w.t - w.from) / (w.to - w.from);
+    for (let k = 0; k < w.cells.length; k++) { const i = w.cells[k]; h[i] = Math.max(0, w.a[k] + (w.b[k] - w.a[k]) * f - z[i]); }
+    for (let k = 0; k < edge.cells.length; k++) { // over land, across the rim
+      const i = edge.cells[k], o = edge.out[k];
+      if (this.sea[i] || wall[i]) continue;
+      const l = W.h[o] > 0.05 ? W.h[o] + W.z[o] : level;
+      if (l > z[i] && l > level + 0.05) { open[k] = 1; h[i] = l - z[i]; }
+      else if (open[k]) h[i] = Math.max(0, Math.min(h[i], l - z[i]));
+    }
   }
 
   // Sea climbs (or falls) to `level` over about two simulated minutes.
@@ -65,7 +102,7 @@ export class Flood {
 
   // One time step; returns its length in seconds.
   step(maxDt = 2) {
-    const { z, h, qx, qy, nx, ny, cell, sea, wall } = this;
+    const { z, h, qx, qy, nx, ny, cell, sea, wall, th, n2 } = this;
     const dt = Math.min(maxDt, (0.6 * cell) / Math.sqrt(G * Math.max(this.hmax, 0.05)));
     if (this.level !== this.goal) {
       const d = this.goal - this.level, m = this.rate * dt;
@@ -76,7 +113,8 @@ export class Flood {
       if (this.t >= this.rain.until) this.rain = null;
       else { const { cells, rate } = this.rain; for (let k = 0; k < cells.length; k++) h[cells[k]] += rate * dt; }
     }
-    this.applyEdge();
+    if (this.wave) this.applyWave(dt);
+    else this.applyEdge();
     const gdt = G * dt, inv = 1 / cell, cap = cell / (4 * dt);
     let hfMax = 0;
     for (let dir = 0; dir < 2; dir++) {
@@ -90,8 +128,8 @@ export class Flood {
         if (hf < DRY) { q[i] = 0; continue; }
         if (hf > hfMax) hfMax = hf;
         // blend with neighbouring flow along the same axis (de Almeida et al. 2012): stops ripples
-        const a0 = q[i], q0 = TH * a0 + (1 - TH) * 0.5 * ((i >= off ? q[i - off] : a0) + (j < q.length ? q[j] : a0));
-        let v = (q0 + gdt * hf * (ei - ej) * inv) / (1 + (gdt * N2 * Math.abs(q0)) / (hf * hf * Math.cbrt(hf)));
+        const a0 = q[i], q0 = th * a0 + (1 - th) * 0.5 * ((i >= off ? q[i - off] : a0) + (j < q.length ? q[j] : a0));
+        let v = (q0 + gdt * hf * (ei - ej) * inv) / (1 + (gdt * n2 * Math.abs(q0)) / (hf * hf * Math.cbrt(hf)));
         // no faster than critical flow, and never more water than the source cell holds
         const lim = Math.min(hf * Math.sqrt(G * hf), (v > 0 ? hi : hj) * cap);
         q[i] = v > lim ? lim : v < -lim ? -lim : v;

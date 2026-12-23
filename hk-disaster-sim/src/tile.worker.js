@@ -1,14 +1,15 @@
 import { ShapeUtils, Vector2 } from "../lib/three.core.js"; // import maps do not reach workers
-import { BRIDGE, readTile } from "./tile.js";
+import { BRIDGE, drawRoads, map, readTile, relief, seaWall } from "./tile.js";
 // Builds the drawable meshes of one 1 km map tile, off the main thread.
 const T = 200, G = 101, SH = 400; // ground cells, ground vertices and shadow pixels per side
-const META = 8; // numbers per building: centre x, z, base, height, type, parent, tint, size
+const META = 8; // numbers per building: centre x, z, base, height, type, parent, tint (2 = carries a road), size
 const SUN = [1600, 2600, 1500];
 
-onmessage = async ({ data: { id, shapes, only } }) => {
+onmessage = async ({ data: { id, shapes, only, version } }) => {
+  map.version = version;
   try {
-    const { list, dm } = await readTile(id, shapes), { top, ...b } = buildings(list), out = { id, shapes, ...b };
-    if (!only) Object.assign(out, ground(dm), { shade: shadows(top, dm) }); // `only`: just the buildings, in a finer or coarser form
+    const { list, roads, dm, coast, shore } = await readTile(id, shapes), { top, ...b } = buildings(list), out = { id, shapes, ...b };
+    if (!only) Object.assign(out, ground(dm), { shade: shadows(top, dm, roads, coast), relief: relief(dm, T, T), quay: quay(shore ? seaWall(coast, dm) : []) }); // `only`: just the buildings, in a finer or coarser form
     postMessage(out, Object.values(out).filter((v) => v.buffer).map((v) => v.buffer));
   } catch (e) { postMessage({ id, error: String(e.message ?? e) }); }
 };
@@ -37,6 +38,16 @@ function ground(dm) {
   return { land, normal };
 }
 
+// The sea wall, in decimetres from the tile's centre
+function quay(q) {
+  const out = new Int16Array((q.length / 6) * 18);
+  for (let i = 0, k = 0; i < q.length; i += 6) {
+    const [x0, z0, y0, x1, z1, y1] = q.slice(i, i + 6).map(Math.round), a = [x0 - 5000, y0, z0 - 5000], b = [x1 - 5000, y1, z1 - 5000], c = [a[0], -40, a[2]], d = [b[0], -40, b[2]];
+    for (const v of [a, c, b, b, c, d]) { out.set(v, k); k += 3; }
+  }
+  return out;
+}
+
 function buildings(list) {
   const top = new Float32Array(SH * SH).fill(-1e4), all = [], meta = new Float32Array(list.length * META);
   let seed = 12345;
@@ -47,7 +58,7 @@ function buildings(list) {
     const h = Math.max(2, b.h);
     seed = (seed * 16807) % 2147483647;
     if (b.t !== BRIDGE) fill(top, rings[0], b.b + h, x0, x1, y0, y1);
-    meta.set([(x0 + x1) / 20 - 500, (y0 + y1) / 20 - 500, b.b, h, b.t, b.p ?? -1, (seed % 100) / 100, Math.hypot(x1 - x0, y1 - y0) / 20], i * META);
+    meta.set([(x0 + x1) / 20 - 500, (y0 + y1) / 20 - 500, b.b, h, b.t, b.p ?? -1, b.d ? 2 : (seed % 100) / 100, Math.hypot(x1 - x0, y1 - y0) / 20], i * META);
     all.push({ i, rings, v: b.v, f: b.f, at: b.first, lo: (b.p === undefined ? b.b - 4 : b.b - 0.5) * 10, hi: (b.b + h) * 10, size: Math.max(h, Math.min(60, Math.hypot(x1 - x0, y1 - y0) / (b.t === BRIDGE ? 80 : 30))) });
   });
   all.sort((a, b) => b.size - a.size); // biggest first: far away only the start of the list is drawn
@@ -85,8 +96,10 @@ function fill(top, q, hi, x0, x1, y0, y1) {
 }
 
 // Shadows of the buildings on the ground: from each point walk towards the sun
-function shadows(top, dm) {
-  const out = new Uint8Array(SH * SH).fill(255), cell = 1000 / SH, l = Math.hypot(SUN[0], SUN[2]), dx = SUN[0] / l, dz = SUN[2] / l, up = (SUN[1] / l) * cell;
+function shadows(top, dm, roads, coast) { // four bytes a pixel: light, road, coast
+  const out = new Uint8Array(SH * SH * 4), cell = 1000 / SH, l = Math.hypot(SUN[0], SUN[2]), dx = SUN[0] / l, dz = SUN[2] / l, up = (SUN[1] / l) * cell;
+  for (let i = 0; i < out.length; i += 4) { out[i] = out[i + 3] = 255; out[i + 2] = coast[i >> 2]; }
+  drawRoads(roads, out.subarray(1), 0, SH, 4);
   let max = -1e4;
   for (const v of top) if (v > max) max = v;
   for (let r = 0; r < SH; r++) for (let c = 0; c < SH; c++) {
@@ -95,7 +108,7 @@ function shadows(top, dm) {
     for (let k = 1; (y += up) < max; k++) {
       const q = Math.round(c + dx * k), p = Math.round(r + dz * k);
       if (q >= SH || p >= SH) break;
-      if (top[p * SH + q] > y) { out[r * SH + c] = 0; break; }
+      if (top[p * SH + q] > y) { out[(r * SH + c) * 4] = 0; break; }
     }
   }
   return out;
