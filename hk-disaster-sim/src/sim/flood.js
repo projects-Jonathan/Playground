@@ -4,8 +4,9 @@ export const MEAN_SEA = 1.3; // approximate mean sea level, mPD
 const G = 9.81, N2 = 0.04 * 0.04, DRY = 0.01, TH = 0.8;
 
 export class Flood {
-  constructor(ground, flags, nx, ny, cell) {
-    Object.assign(this, { z: ground, nx, ny, cell });
+  // edge: { cells, spill } = cells on the rim, and the sea level from which the land outside them is flooded
+  constructor(ground, flags, nx, ny, cell, edge = { cells: [], spill: [] }) {
+    Object.assign(this, { z: ground, nx, ny, cell, edge, open: new Uint8Array(edge.cells.length) });
     const n = nx * ny;
     this.sea = new Uint8Array(n);
     this.wall = new Uint8Array(n);
@@ -20,7 +21,18 @@ export class Flood {
     this.h.fill(0); this.qx.fill(0); this.qy.fill(0);
     this.t = 0; this.level = MEAN_SEA; this.goal = MEAN_SEA; this.rate = 0.05;
     this.rain = null; this.hmax = 0.1; this.running = false;
+    this.open.fill(0);
     this.applySea();
+  }
+
+  applyEdge() { // water comes in, and goes out, across the rim
+    const { h, z, sea, wall, level, open, edge: { cells, spill } } = this;
+    for (let k = 0; k < cells.length; k++) {
+      const i = cells[k];
+      if (sea[i] || wall[i]) continue;
+      if (level > spill[k] && level > z[i]) { open[k] = 1; h[i] = level - z[i]; }
+      else if (open[k]) h[i] = Math.max(0, Math.min(h[i], level - z[i]));
+    }
   }
 
   applySea() {
@@ -64,6 +76,7 @@ export class Flood {
       if (this.t >= this.rain.until) this.rain = null;
       else { const { cells, rate } = this.rain; for (let k = 0; k < cells.length; k++) h[cells[k]] += rate * dt; }
     }
+    this.applyEdge();
     const gdt = G * dt, inv = 1 / cell, cap = cell / (4 * dt);
     let hfMax = 0;
     for (let dir = 0; dir < 2; dir++) {

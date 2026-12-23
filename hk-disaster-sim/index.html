@@ -58,7 +58,7 @@
   <div id="extra" aria-live="off"></div>
 </section>
 
-<div id="offer" hidden>This spot is outside the detailed area. <button class="primary">Load it</button></div>
+<div id="offer" hidden>To aim here, the active area has to move, which clears the damage. <button class="primary">Move it here</button></div>
 
 <footer>Map data © the Government of the Hong Kong SAR (Lands Department), via DATA.GOV.HK and the CSDI Portal; processed for this app. <span id="fps"></span></footer>
 
@@ -66,8 +66,8 @@
   <h2>What is simplified</h2>
   <p>This is a visual toy built on real map data. Do not use it for planning, safety or engineering.</p>
   <ul>
-    <li><b>Map:</b> buildings are plain blocks from real footprints and heights. About 28% (mostly sheds and small village structures) have no recorded height, so it is estimated. Street level comes from a 5 m grid that is only accurate to about ±5 m, adjusted to the recorded building bases. Bridges, tunnels, trees and sea walls thinner than 5 m are missing.</li>
-    <li><b>Detailed area:</b> disasters act on the 4 × 3 km loaded area. Beyond it you see a coarser map with only buildings over 25 m, which takes no damage. Land across the border is not in the data and shows as sea.</li>
+    <li><b>Map:</b> close by, buildings and bridges have their real shapes from the government's 3D map, simplified to within about 10 to 20 cm. Beyond about 1.8 km, buildings are plain blocks. Most sheds and canopies have no 3D model; they stay blocks, some with an estimated height. The ground is on a 5 m grid. Bridge cables, tunnels and trees are missing, and the airport's third runway is levelled because it was surveyed during construction.</li>
+    <li><b>Active area:</b> falling rubble, craters and flowing water exist only in a 4 × 3 km area. Around it, buildings are still damaged by explosions and earthquakes, but collapse in a simpler way, and the sea rises as a flat sheet. Land across the border is not in the data and shows as sea.</li>
     <li><b>Flood:</b> real 2D shallow-water flow on a 5 m grid, but no drains, pumps, basements, MTR tunnels, waves, wind or soaking into the ground. Buildings are solid and water does not damage them. The harbour rises evenly.</li>
     <li><b>Explosion:</b> pressure follows a published open-air TNT formula, so it does fall off properly with distance. Buildings do not shield or reflect the blast, and there is no fire, radiation or heat damage. Building strengths are guesses with random variation.</li>
     <li><b>Earthquake:</b> each building sways as a single pendulum with a period set by its height. The ground motion is synthetic. Strengths are guesses, low coastal land is assumed to be soft, and landslides, liquefaction and tsunamis are left out.</li>

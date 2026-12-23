@@ -4,24 +4,27 @@
 
 tiles/<E>_<N>.tile  gzip of: uint32 json length, buildings json (padded to 4 bytes),
                     200 x 200 int16 ground height in dm (row 0 north, sea = -80),
-                    200 x 200 uint8 flags: bit0 sea, bit1 blocked by a building
+                    200 x 200 uint8 flags: bit0 sea, bit1 blocked by a building,
+                    then the shapes of the tile's bridges (type 3), if any (see simplify.mjs)
+shapes/<E>_<N>.shape  the real shapes of the buildings with "m" in that tile (see simplify.mjs)
                     <E>_<N> is the tile's south-west corner in km, HK1980 Grid
 overview.bin        gzip of: 800 x 600 int16 heights in dm on an 80 m grid (sea = -80), then
-                    float32 x 7 per tall building: east, south, base, height, width, depth, angle
+                    every solid building and long bridge as a box, biggest first, one field after the other (uint16): east, south
+                    (m), base + 100 m, height, width, depth (dm), angle (1/10000 rad)
 index.json          tiles that exist, and counts
 """
-import gzip, json, math, shutil
-from concurrent.futures import ProcessPoolExecutor
+import gzip, json, math, pickle, shutil, tempfile
+from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+import shapes
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW, OUT = ROOT / "data-raw", ROOT / "data"
 W0, N0, CELL, SS = 800000, 848000, 5, 4  # north-west corner of the grid, cell size, raster supersampling
 SEABED, T, BLOCK, PAD = -8.0, 200, 10, 100  # cells per tile, tiles per work block, margin in cells
-TALL = 25  # metres: shown in the far view
 
 
 def load_page(p):
@@ -31,17 +34,18 @@ def load_page(p):
             continue
         a, g = f["properties"], f["geometry"]
         polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
-        rings = [np.array(r, np.float64)[:, :2] for r in max(polys, key=lambda q: len(q[0]))]
-        r = rings[0]
-        x, y = r[:, 0] - r[0, 0], r[:, 1] - r[0, 1]
-        cr = x[:-1] * y[1:] - x[1:] * y[:-1]
-        area = cr.sum() / 2
-        if abs(area) < 15:
-            continue
-        c = (float(((x[:-1] + x[1:]) * cr).sum() / (6 * area) + r[0, 0]),
-             float(((y[:-1] + y[1:]) * cr).sum() / (6 * area) + r[0, 1]))
-        res.append(dict(k=a["BuildingBlockType"], n=a["BuildingNameEN"] or "", b=a["BaseHeight"],
-                        t=a["TopHeight"], s=a["Storeys"], r=rings, c=c))
+        for poly in polys:
+            rings = [np.array(r, np.float64)[:, :2] for r in poly]
+            r = rings[0]
+            x, y = r[:, 0] - r[0, 0], r[:, 1] - r[0, 1]
+            cr = x[:-1] * y[1:] - x[1:] * y[:-1]
+            area = cr.sum() / 2
+            if abs(area) < 15:
+                continue
+            c = (float(((x[:-1] + x[1:]) * cr).sum() / (6 * area) + r[0, 0]),
+                 float(((y[:-1] + y[1:]) * cr).sum() / (6 * area) + r[0, 1]))
+            res.append(dict(k=a["BuildingBlockType"], n=a["BuildingNameEN"] or "", b=a["BaseHeight"],
+                            t=a["TopHeight"], s=a["Storeys"], r=rings, c=c))
     return res
 
 
@@ -71,7 +75,20 @@ def find_parents(blds):
                 break
 
 
-def street_level(z, sea, blds, west, north):
+def newer_ground(west, north, shape):
+    """The ground of the 3D map on the 5 m grid, where it was fetched (nan elsewhere)."""
+    z = np.full(shape, np.nan, np.float32)
+    for f in (RAW / "ground").glob("*.npz"):
+        d = np.load(f)
+        g = d["z"]
+        i, j = round((north - float(d["north"])) / CELL), round((float(d["west"]) - west) / CELL)
+        i0, j0, i1, j1 = max(i, 0), max(j, 0), min(i + g.shape[0], shape[0]), min(j + g.shape[1], shape[1])
+        if i0 < i1 and j0 < j1:
+            z[i0:i1, j0:j1] = g[i0 - i:i1 - i, j0 - j:j1 - j]
+    return z
+
+
+def street_level(z, sea, blds, west, north, new, old_sea):
     """Bare-earth street level: DTM minus flyovers, tied to surveyed building bases."""
     gap = ~sea & (z <= 0.5)
     if sea.all():
@@ -81,6 +98,17 @@ def street_level(z, sea, blds, west, north):
     # flyovers on flat ground: a morphological opening removes narrow raised strips
     op = nd.grey_opening(z, size=(11, 11))
     z = np.where((op < 12) & (z - op > 2), op, z)
+    # the newer ground has no bridges in it; fade into the DTM over 100 m where it ends
+    have = ~np.isnan(new)
+    if have.any():
+        i, j = np.ogrid[:z.shape[0], :z.shape[1]]
+        y, x = north - (i + 0.5) * CELL, west + (j + 0.5) * CELL
+        port = old_sea & (x > 806000) & (x < 812000) & (y > 818800) & (y < 822500)
+        new = np.where(port, np.clip(new, 5, 7), new)  # surveyed while the third runway was being built: no spoil heaps
+        # (nothing fades across land that only the newer ground knows)
+        w = np.clip(nd.distance_transform_edt(have | sea) / 20, 0, 1)
+        w = np.where(old_sea, 1, w)
+        z = np.where(have, np.where(have, new, 0) * w + z * (1 - w), z)
     # DTM is in whole metres; remove the stair-steps, more strongly on hillsides
     hill = np.clip((z - 8) / 17, 0, 1)
     z = nd.gaussian_filter(z, 1.0) * (1 - hill) + nd.gaussian_filter(z, 3.0) * hill
@@ -115,16 +143,24 @@ def oriented_box(r):
 
 
 def block(args):
-    tx, ty, blds = args  # block origin in tiles from the north-west corner
+    tx, ty, blds, sheets, crossings = args  # block origin in tiles from the north-west corner
     dtm = np.load(RAW / "hk_dtm.npy", mmap_mode="r")
     seam = np.load(RAW / "hk_sea.npy", mmap_mode="r")
     NR, NC = dtm.shape
     r0, c0 = max(0, ty * T - PAD), max(0, tx * T - PAD)
     r1, c1 = min(NR, (ty + BLOCK) * T + PAD), min(NC, (tx + BLOCK) * T + PAD)
-    sea = np.array(seam[r0:r1, c0:c1])
+    old_sea = np.array(seam[r0:r1, c0:c1])
+    sea = ~np.load(RAW / "hk_land.npy", mmap_mode="r")[r0:r1, c0:c1]
     west, north = W0 + c0 * CELL, N0 - r0 * CELL
     find_parents(blds)
-    z = street_level(np.array(dtm[r0:r1, c0:c1]), sea, blds, west, north)
+    x0, y1, m = W0 + tx * 1000 - 300, N0 - ty * 1000 + 300, BLOCK * 1000 + 600
+    blds = shapes.attach(blds, sheets, lambda c: x0 <= c[0] < x0 + m and y1 - m < c[1] <= y1)
+    raw = np.array(dtm[r0:r1, c0:c1])
+    raw[old_sea] = 0
+    z = street_level(raw, sea, blds, west, north, newer_ground(west, north, sea.shape), old_sea)
+    # bridges are filed by their centre, in this block only
+    blds += shapes.bridges(crossings, lambda c: 0 <= c[0] - W0 - tx * 1000 < BLOCK * 1000 and 0 < N0 - ty * 1000 - c[1] <= BLOCK * 1000,
+                           lambda x, y: np.maximum(z[((north - y) / CELL).astype(int).clip(0, z.shape[0] - 1), ((x - west) / CELL).astype(int).clip(0, z.shape[1] - 1)], 0))
     k = SS / CELL
     home, draw = {}, {}
     for b in blds:
@@ -135,8 +171,8 @@ def block(args):
             for i in range(int((lo[0] - W0) // 1000), int((hi[0] - W0) // 1000) + 1):
                 for j in range(int((N0 - hi[1]) // 1000), int((N0 - lo[1]) // 1000) + 1):
                     draw.setdefault((i, j), []).append(b)
-    tiles, tall, stats = [], [], [0, 0, 0]
-    small = {}
+    tiles, tall, stats = [], [], [0, 0, 0, 0, 0, 0]
+    real = []
     for j in range(ty, min(ty + BLOCK, NR // T)):
         for i in range(tx, min(tx + BLOCK, NC // T)):
             a, b0 = j * T - r0, i * T - c0
@@ -152,7 +188,7 @@ def block(args):
             for b in draw.get((i, j), []):
                 for q, ring in enumerate(b["r"]):
                     dr.polygon([((x - X0) * k, (Y1 - y) * k) for x, y in ring], fill=0 if q else 255)
-            out = []
+            out, meshes, decks = [], [], []
             for b in here:
                 solid, ring = b["k"] in ("Podium", "Tower"), b["r"][0]
                 rr = ((north - ring[:, 1]) / CELL).astype(int).clip(0, z.shape[0] - 1)
@@ -166,17 +202,43 @@ def block(args):
                     top = base + (b["s"] * 3.2 if b["s"] else 6 if solid else 3.5)
                 if solid and parent < 0:
                     base = min(base, gnd)
+                if b["k"] == "Bridge":
+                    b["mesh"] = shapes.compact(*b["mesh"], X0, Y1)
+                    if not b["mesh"]:
+                        continue
+                    decks.append(b["mesh"]); stats[5] += 1
+                elif b["mesh"]:
+                    v, tri = b["mesh"]
+                    v, est = v.copy(), False
+                    top, low = shapes.roof_height(v, tri), v[:, 2].min()
+                    if parent < 0:
+                        base = min(base, max(low, base - 15))
+                        foot = v[:, 2] < low + 0.5
+                        v[foot, 2] = min(base, low) - 3  # reach into the ground
+                    if top < base + 2:
+                        base = min(base, low); top = max(top, base + 2)
+                    b["mesh"] = shapes.compact(v, tri, X0, Y1)
+                    if b["mesh"]:
+                        meshes.append(b["mesh"])
+                        stats[4] += len(b["mesh"][1])
                 coords = []
                 for r in b["r"]:  # dm from the tile's north-west corner, delta coded
                     q = np.round(np.stack([r[:-1, 0] - X0, Y1 - r[:-1, 1]], 1) * 10).astype(int)
                     coords.append(np.diff(q, axis=0, prepend=[[0, 0]]).ravel().tolist())
-                e = dict(t={"Podium": 0, "Tower": 1}.get(b["k"], 2), b=round(base, 1), h=round(top - base, 1), r=coords)
+                e = dict(t={"Podium": 0, "Tower": 1, "Bridge": 3}.get(b["k"], 2), b=round(base, 1), h=round(top - base, 1), r=coords)
                 if parent >= 0: e["p"] = parent
                 if est: e["e"] = 1
                 if b["n"]: e["n"] = b["n"]
+                if b["k"] == "Bridge":
+                    out.append(e)
+                    _, x, y, w, d, ang = oriented_box(ring)
+                    if min(w, d) < 60 < max(w, d):  # long and fairly straight: a thin deck in the far view
+                        tall.append((x - W0, N0 - y, top - 3, 3, w, d, ang))
+                    continue
+                if b["mesh"]: e["m"] = 1
                 out.append(e)
-                stats[0] += 1; stats[1] += est; stats[2] = max(stats[2], top - base)
-                if top - base >= TALL:
+                stats[0] += 1; stats[1] += est; stats[2] = max(stats[2], top - base); stats[3] += bool(b["mesh"])
+                if solid:
                     _, x, y, w, d, ang = oriented_box(ring)
                     tall.append((x - W0, N0 - y, base, top - base, w, d, ang))
             cov = np.asarray(im, np.float32).reshape(T, SS, T, SS).mean((1, 3)) / 255
@@ -186,40 +248,83 @@ def block(args):
             body = (np.uint32(len(js)).tobytes() + js
                     + np.round(g * 10).clip(-32768, 32767).astype("<i2").tobytes() + flags.tobytes())
             name = f"{800 + i}_{847 - j}"
+            if decks:
+                with tempfile.TemporaryDirectory() as d:
+                    shapes.write([(800 + i, 847 - j, decks)], d, "raw")
+                    body += (Path(d) / f"{name}.shape").read_bytes()
             (OUT / "tiles" / f"{name}.tile").write_bytes(gzip.compress(body, 6))
             tiles.append(name)
+            if meshes:
+                real.append((800 + i, 847 - j, meshes))
+    shapes.write(real, OUT / "shapes")
     a, b0 = ty * T - r0, tx * T - c0  # 80 m overview, 16 x 16 cells each
     zz = z[a:a + BLOCK * T, b0:b0 + BLOCK * T]
     h, w = zz.shape[0] // 16 * 16, zz.shape[1] // 16 * 16
     ss = sea[a:a + h, b0:b0 + w].reshape(h // 16, 16, w // 16, 16).mean((1, 3))
     lz = np.where(sea[a:a + h, b0:b0 + w], 0, zz[:h, :w]).reshape(h // 16, 16, w // 16, 16).mean((1, 3)) / np.maximum(1 - ss, 1e-3)
-    return tx, ty, tiles, tall, stats, np.where(ss > 0.5, SEABED, lz).astype(np.float32)
+    return tx, ty, tiles, [f"{e}_{n}" for e, n, _ in real], tall, stats, np.where(ss > 0.5, SEABED, lz).astype(np.float32)
+
+
+def extent(tx, ty, m=500):
+    """A block's west, south, east, north, with some overlap so that block edges match."""
+    return W0 + tx * 1000 - m, N0 - (ty + BLOCK) * 1000 - m, W0 + (tx + BLOCK) * 1000 + m, N0 - ty * 1000 + m
+
+
+def sort_page(args):
+    """Split one page of footprints by block, onto the disk."""
+    page, tmp = args
+    blds, res = load_page(page), {}
+    for ty in range(0, 48, BLOCK):
+        for tx in range(0, 64, BLOCK):
+            x0, y0, x1, y1 = extent(tx, ty)
+            here = [b for b in blds if x0 <= b["c"][0] < x1 and y0 <= b["c"][1] < y1]
+            if here:
+                Path(tmp, f"{tx}_{ty}_{page.stem}.pkl").write_bytes(pickle.dumps(here))
+    return len(blds)
+
+
+def stored_block(args):
+    tmp, tx, ty, sheets, crossings = args
+    blds = [b for f in sorted(Path(tmp).glob(f"{tx}_{ty}_*.pkl")) for b in pickle.loads(f.read_bytes())]
+    return block((tx, ty, blds, sheets, crossings))
 
 
 if __name__ == "__main__":
-    shutil.rmtree(OUT / "tiles", ignore_errors=True)
-    (OUT / "tiles").mkdir(parents=True)
-    with ProcessPoolExecutor(5) as pool:
-        blds = [b for page in pool.map(load_page, sorted((RAW / "buildings-hk").glob("page*.json"))) for b in page]
-        print(len(blds), "buildings", flush=True)
-        jobs = []
-        for ty in range(0, 48, BLOCK):
-            for tx in range(0, 64, BLOCK):
-                m = 500  # metres of overlap so block edges match
-                x0, y1 = W0 + tx * 1000 - m, N0 - ty * 1000 + m
-                x1, y0 = W0 + (tx + BLOCK) * 1000 + m, N0 - (ty + BLOCK) * 1000 - m
-                jobs.append((tx, ty, [b for b in blds if x0 <= b["c"][0] < x1 and y0 <= b["c"][1] < y1]))
-        del blds
+    def listed(folder, margin):
+        for f in sorted((RAW / folder).glob("*.npz")):
+            o = np.load(f)["off"]
+            if len(o):
+                yield f, o.min(0) - margin, o.max(0) + margin
+    sheets, crossings = list(listed("models", 400)), list(listed("ground", 1500))
+    print(len(sheets), "sheets of 3D models", flush=True)
+    for d in ("tiles", "shapes"):
+        shutil.rmtree(OUT / d, ignore_errors=True)
+        (OUT / d).mkdir(parents=True)
+    jobs = []
+    for ty in range(0, 48, BLOCK):
+        for tx in range(0, 64, BLOCK):
+            x0, y0, x1, y1 = extent(tx, ty)
+            jobs.append((tx, ty, *([f for f, a, b in some if a[0] < x1 and b[0] > x0 and a[1] < y1 and b[1] > y0] for some in (sheets, crossings))))
+    # memory is the limit: the buildings wait on disk, two blocks at a time, each in a fresh process
+    with tempfile.TemporaryDirectory(dir=RAW) as tmp, Pool(2, maxtasksperchild=1) as pool:
+        pages = [(p, tmp) for p in sorted((RAW / "buildings-hk").glob("page*.json"))]
+        print(sum(pool.imap(sort_page, pages)), "buildings", flush=True)
+        shaped = []
         ov = np.full((600, 800), SEABED, np.float32)
-        tiles, tall, st = [], [], [0, 0, 0]
+        tiles, tall, st = [], [], [0, 0, 0, 0, 0, 0]
         # blocks are 2000 cells = 125 overview cells
-        for tx, ty, tl, tt, s, o in pool.map(block, jobs):
+        for tx, ty, tl, sh, tt, s, o in pool.imap_unordered(stored_block, [(tmp, *j) for j in jobs], 1):
             y, x = ty * T // 16, tx * T // 16
             ov[y:y + o.shape[0], x:x + o.shape[1]] = o
-            tiles += tl; tall += tt
-            st = [st[0] + s[0], st[1] + s[1], max(st[2], s[2])]
+            tiles += tl; shaped += sh; tall += tt
+            st = [st[0] + s[0], st[1] + s[1], max(st[2], s[2]), st[3] + s[3], st[4] + s[4], st[5] + s[5]]
+            print(f"block {tx},{ty}: {s[0]} buildings, {s[3]} with a real shape", flush=True)
+    far = np.array(tall, float)
+    size = np.maximum(far[:, 3], np.minimum(60, np.hypot(far[:, 4], far[:, 5]) / 30))  # as in tile.worker.js
+    far = np.round((far[np.argsort(-size)] + [0, 0, 100, 0, 0, 0, 0]) * [1, 1, 10, 10, 10, 10, 10000]).clip(0, 65535).astype("<u2")
     (OUT / "overview.bin").write_bytes(gzip.compress(
-        np.round(ov * 10).astype("<i2").tobytes() + np.array(tall, "<f4").tobytes(), 6))
-    (OUT / "index.json").write_text(json.dumps(dict(tiles=tiles, buildings=st[0], estimated=st[1], tall=len(tall))))
-    mb = sum(f.stat().st_size for f in (OUT / "tiles").iterdir()) / 1e6
-    print(f"{len(tiles)} tiles, {mb:.0f} MB, {st[0]} buildings, {st[1]} heights estimated, tallest {st[2]:.0f} m, {len(tall)} in far view")
+        np.round(ov * 10).astype("<i2").tobytes() + far.T.tobytes(), 9))
+    (OUT / "index.json").write_text(json.dumps(dict(tiles=tiles, shapes=shaped, buildings=st[0], estimated=st[1], shaped=st[3], tall=len(tall), bridges=st[5])))
+    mb = sum(f.stat().st_size for f in OUT.rglob("*") if f.is_file()) / 1e6
+    print(f"{len(tiles)} tiles, {mb:.0f} MB, {st[0]} buildings, {st[1]} heights estimated, tallest {st[2]:.0f} m, {len(tall)} in far view, "
+          f"{st[3]} real shapes, {st[4]} triangles, {st[5]} bridges")

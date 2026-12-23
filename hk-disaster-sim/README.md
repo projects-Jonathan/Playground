@@ -12,22 +12,27 @@ python -m http.server 8765
 
 Then open http://localhost:8765/hk-disaster-sim/. It has to be served; opening the file directly will not work.
 
-- Pick a place from the list, or click the overview map. A 4 x 3 km area around it loads in full detail.
+- Pick a place from the list, or click the overview map. A 4 x 3 km area around it becomes the active area.
 - Click the 3D view to set the target. Drag to move, right-drag to turn and tilt, wheel to zoom (right out
-  to the whole territory). Click or move outside the detailed area and the app offers to load that spot;
-  loading a new area clears the damage.
+  to the whole territory). The active area follows the view until something is
+  damaged; after that, click outside it to move it, which clears the damage.
 - Disasters stack: flood an area after an earthquake if you like. Reset restores everything.
 
 ## What is simplified (not physically accurate)
 
 This is a visual toy. Do not use it for planning, safety or engineering.
 
-- **Map:** buildings are plain blocks from real footprints and heights. 28% of the 305,030 buildings (mostly
-  sheds and small village structures) have no recorded height, so it is estimated. Street level comes from a
-  5 m grid accurate to about +/-5 m, adjusted to recorded building bases. No bridges, tunnels, trees or thin
-  sea walls. Land across the border is not in the data and shows as sea.
-- **Detailed area:** disasters act on the loaded 4 x 3 km only. The rest of Hong Kong is a coarser backdrop
-  with buildings over 25 m; the sea level there follows the flood, but nothing is damaged.
+- **Map:** near the camera (about 1.8 km) buildings have their real shapes, simplified to within about 10 cm;
+  farther away they are plain blocks. Most sheds and canopies have no 3D model and stay blocks, some with an
+  estimated height. Bridges and flyovers always have their real shape (within about 20 cm), but no cables. The
+  ground is a 5 m grid. No tunnels or trees. The third runway was surveyed during construction, so its ground is
+  levelled to 5-7 m. Land across the border is not in the data and shows as sea.
+- **Active area:** falling rubble, craters and flowing water exist only in the active 4 x 3 km. Around it the same
+  map is streamed in to about 10 km: explosions and earthquakes damage it by the same rules, but buildings collapse
+  in a simpler way and the sea rises as a flat sheet. Beyond that every building
+  is a simple box on an 80 m terrain grid; damage there is only a colour.
+  The damage counts cover the active area.
+- **Bridges:** they can be damaged and drop, one map-sheet piece at a time. Water flows under them.
 - **Flood:** real 2D shallow-water flow, but no drains, pumps, basements, MTR, waves, wind or soakage.
   Buildings are solid and water does not damage them. The sea rises evenly along the coast.
 - **Explosion:** pressure follows a published open-air TNT formula. No shielding or reflection between
@@ -47,14 +52,24 @@ All from the Lands Department, Government of the Hong Kong SAR. The credit in th
 
 - Terrain: [Digital Terrain Model, 5 m](https://data.gov.hk/en-data/dataset/hk-landsd-openmap-5m-grid-dtm)
 - Buildings: [Building footprints](https://data.gov.hk/en-data/dataset/hk-landsd-openmap-landsd-building) (CSDI Portal)
+- Real shapes of buildings and bridges, and newer ground under bridges and on new land: 3D Visualisation Map (CSDI Portal,
+  `landsd_rcd_1742809441342_98380`)
+- Coastline: iB5000 Digital Topographic Map, joined into one file by
+  [hk-terrestrial-geojson](https://github.com/aknopla/hk-terrestrial-geojson)
 - Terms: https://data.gov.hk/en/terms-and-conditions
 
-The app only needs `data/` (66 MB). `data-raw/` is a download cache (several hundred MB) and can be
-deleted. To rebuild, with Python, numpy, scipy and Pillow:
+The app only needs `data/` (170 MB: 309,794 buildings, 222,888 with a real shape, and 3,864 bridge pieces). `data-raw/` is a download cache (over 1 GB) and can be deleted. To rebuild, with Python,
+numpy, scipy, Pillow and Node.js:
 
 ```
 python tools/fetch_data.py
 python tools/crop_terrain.py
+curl -L --create-dirs -o data-raw/coast/hk_terrestrial.geojson https://github.com/aknopla/hk-terrestrial-geojson/releases/latest/download/hk_terrestrial.geojson
+python tools/coast.py
+npm install --prefix data-raw meshoptimizer@1.3.0
+python tools/fetch_models.py        # about 4 GB of traffic, takes hours, can be resumed
+python tools/fetch_ground.py list
+python tools/fetch_ground.py        # about 2.5 GB
 python tools/build_tiles.py
 ```
 
@@ -62,4 +77,4 @@ python tools/build_tiles.py
 
 - `src/sim/` flood, blast, earthquake and rubble physics, no graphics (tests: `node --test tests/`)
 - `src/world.js` map tiles, terrain, buildings, water; `src/places.js` the place list; `src/effects.js` fireball, dust, debris; `src/main.js` controls and loop
-- `lib/` copies of three.js 0.188.0 (MIT) and Rapier 0.21.0 (Apache 2.0), with their licences
+- `lib/` copies of three.js 0.188.0 (MIT) and Rapier 0.21.0 (Apache 2.0) and the meshoptimizer 1.3.0 decoder (MIT), with their licences

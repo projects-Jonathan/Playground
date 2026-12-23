@@ -21,7 +21,7 @@ function send() {
 }
 onmessage = ({ data: m }) => {
   if (m.init) {
-    f = new Flood(m.init.ground, m.init.flags, m.init.nx, m.init.ny, m.init.cell);
+    f = new Flood(m.init.ground, m.init.flags, m.init.nx, m.init.ny, m.init.cell, m.init.edge);
     spare = [0, 1].map(() => new Float32Array(f.h.length));
     send();
   }

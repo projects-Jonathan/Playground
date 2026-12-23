@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { MapControls } from "../lib/MapControls.js";
-import { loadOverview, loadArea, Backdrop, Terrain, Buildings, Water, U } from "./world.js";
+import { loadOverview, loadArea, rim, Backdrop, Surroundings, Terrain, Buildings, Water, U } from "./world.js";
 import { PLACES, toGrid } from "./places.js";
 import { Effects, Blocks } from "./effects.js";
 import { cutBuilding, MAX as MAX_BLOCKS, STRIDE } from "./sim/rubble.js";
@@ -30,24 +30,27 @@ scene.add(sun);
 const fx = new Effects(scene), blocks = new Blocks(scene, MAX_BLOCKS, STRIDE);
 
 const S = { mode: "flood", flood: "sea", blast: null, quake: null, target: new THREE.Vector2(), shake: 0, ratio: 1.5, slow: 0, run: 0, blocks: 0, awake: 0 };
-let R, terrain, buildings, water, worker, surface, wetInfo = "", world, back, phys, loading = 0, pick = null;
+let R, terrain, buildings, water, worker, surface, wetInfo = "", world, back, around, phys, loading = 0, pick = null;
 const val = (id) => +$("#" + id).value;
 const speed = () => 2 ** val("speed");
 const tonnes = () => 10 ** val("tnt");
 const busy = () => loading === 2;
+const corner = (v, half, lo, hi) => Math.min(hi, Math.max(lo, Math.round((v - half) / 1000) * 1000));
+let fetching = false;
 
-// Load the 4 x 3 km around a point (HK1980 Grid). With `stay`, the camera keeps its place in the world.
-async function load(E, N, stay = false) {
-  if (loading === 1) return;
-  loading = 1;
-  $("#load").hidden = false; $("#load").textContent = "Loading map…";
+// Load the 4 x 3 km around a point (HK1980 Grid). With `stay`, the camera keeps its place in the world and the old
+// area stays on screen until the new one is ready. `quiet`: unasked, so give up if there is damage by then.
+async function load(E, N, stay = false, quiet = false) {
+  if (loading === 1 || fetching) return;
+  if (stay && R) fetching = true;
+  else { loading = 1; $("#load").hidden = false; $("#load").textContent = "Loading map…"; }
   try {
-    const corner = (v, half, lo, hi) => Math.min(hi, Math.max(lo, Math.round((v - half) / 1000) * 1000));
-    const next = await loadArea(corner(E, 2000, 800000, 860000), corner(N, 1500, 800000, 845000), world.tiles);
+    const next = await loadArea(corner(E, 2000, 800000, 860000), corner(N, 1500, 800000, 845000), world);
+    if (quiet && S.used) return;
     const old = R;
     worker?.terminate();
     if (terrain) { scene.remove(terrain.group, buildings.mesh, water.mesh); terrain.dispose(); buildings.dispose(); water.dispose(); }
-    R = next; terrain = new Terrain(R, (x, z) => back.smooth(R.west + R.w / 2 + x, R.south + R.d / 2 - z)); buildings = new Buildings(R, terrain); water = new Water(R, terrain);
+    R = next; terrain = new Terrain(R); buildings = new Buildings(R, terrain); water = new Water(R, terrain);
     scene.add(terrain.group, buildings.mesh, water.mesh);
     back.place(R);
     worker = new Worker(new URL("./flood.worker.js", import.meta.url), { type: "module" });
@@ -59,7 +62,7 @@ async function load(E, N, stay = false) {
     };
     worker.onerror = (e) => console.error("flood worker:", e.message);
     surface = null; S.run = 0; S.water = { t: 0, level: MEAN_SEA };
-    worker.postMessage({ init: { ground: R.ground, flags: R.flags, nx: R.nx, ny: R.ny, cell: R.cell } });
+    worker.postMessage({ init: { ground: R.ground, flags: R.flags, nx: R.nx, ny: R.ny, cell: R.cell, edge: rim(R, world) } });
     S.physRun = (S.physRun ?? 0) + 1; S.physReady = false;
     phys.postMessage({ run: S.physRun, init: { ground: R.ground, nx: R.nx, ny: R.ny, cell: R.cell, boxes: buildings.box } });
     clear();
@@ -74,9 +77,26 @@ async function load(E, N, stay = false) {
     aim(THREE.MathUtils.clamp(x, -1900, 1900), THREE.MathUtils.clamp(z, -1400, 1400));
     pick = null;
     renderer.shadowMap.needsUpdate = true;
+    around.update(camera, R); buildings.detail(camera);
     drawMini();
     loading = 2; $("#load").hidden = true;
-  } catch (e) { console.error(e); $("#load").textContent = `Could not load the map (${e.message}). Reload to try again.`; }
+  } catch (e) {
+    console.error(e);
+    if (fetching) quietUntil = performance.now() + 15000; // keep the old area, try again later
+    else $("#load").textContent = `Could not load the map (${e.message}). Reload to try again.`;
+  } finally { fetching = false; }
+}
+// Nothing damaged yet: the active area follows the view once it comes to rest
+let still = 0, quietUntil = 0;
+const lastView = new THREE.Vector3();
+function follow(now) {
+  const t = controls.target, moved = lastView.distanceTo(camera.position) > 2;
+  lastView.copy(camera.position);
+  if (moved || S.used || fetching || now < quietUntil) { still = now; return; }
+  if (now - still < 400 || camera.position.distanceTo(t) > 6000) return;
+  if (Math.abs(t.x) < R.w * 0.35 && Math.abs(t.z) < R.d * 0.35) return;
+  const E = R.west + R.w / 2 + t.x, N = R.south + R.d / 2 - t.z, c = corner(E, 2000, 800000, 860000), s = corner(N, 1500, 800000, 845000);
+  if (c !== R.west || s !== R.south) load(E, N, true, true);
 }
 function nearSeaNorth(E, N) { // look inland from the water when it is close by
   for (let d = 200; d < 1600; d += 80) {
@@ -110,7 +130,7 @@ phys.onmessage = ({ data: m }) => {
 let breaking = [];
 function shatter(i) { // returns false when there is no room: then the simple collapse animation is used
   const b = buildings, whole = b.level[i] === 4;
-  if (!S.physReady || b.gone[i] || b.type[i] === 2) return false;
+  if (!S.physReady || b.gone[i] || b.type[i] >= 2) return false;
   const d = Math.hypot(b.cx[i] - camera.position.x, b.base[i] - camera.position.y, b.cz[i] - camera.position.z);
   const crowd = S.blocks + (S.pending ?? 0), room = MAX_BLOCKS - crowd;
   const budget = Math.min(d < 700 ? 40 : d < 1500 ? 18 : 8, Math.max(4, room / 12) | 0);
@@ -166,13 +186,14 @@ function refresh() { // labels and the marks on the ground
 
 function run() {
   if (!busy()) return;
+  S.used = true;
   if (S.mode === "flood") {
     if (S.flood === "sea") { worker.postMessage({ sea: val("level") }); $("#drain").hidden = false; }
     else worker.postMessage({ rain: [S.target.x + R.w / 2, S.target.y + R.d / 2, val("rad"), val("rain"), 3600] });
   } else if (S.mode === "blast") {
     if (S.blast) endBlast();
     const { x, y: z } = S.target, t = tonnes(), y = terrain.height(x, z) ?? 0;
-    S.blast = new Blast(x, z, t);
+    S.blast = new Blast(x, z, t); around.startBlast(S.blast);
     // farthest first, so finished buildings can be popped off the end
     S.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).sort((a, b) => b[0] - a[0]);
     const cr = craterRadius(t);
@@ -184,12 +205,14 @@ function run() {
     const b = buildings;
     b.sx.fill(0); b.sz.fill(0);
     S.quake = new Quake(b, S.target.x, S.target.y, val("mag"), val("dep"));
+    around.startQuake(S.quake);
   }
   refresh();
 }
 function endBlast() { S.blast = null; U.uShock.value.w = 0; fx.shock(1, 0); }
 
 function clear() {
+  S.used = false; around.reset();
   endBlast(); S.quake = null; S.shake = 0; U.uQuake.value.w = 0; U.uScorch.value.z = 0;
   fx.reset(); blocks.set([], 0); S.blocks = S.awake = S.pending = 0; breaking = []; wetInfo = ""; $("#drain").hidden = true;
 }
@@ -226,7 +249,8 @@ function simulate(dt) {
       const l = quakeLevel(Q.drift(i), Q.cap[i]);
       if (l > b.level[i]) b.hit(i, l);
       const lim = b.hs[i] * 0.16, k = Math.min(ex, lim / (Math.hypot(Q.ux[i], Q.uz[i]) + 1e-6));
-      b.sx[i] = Q.ux[i] * k; b.sz[i] = Q.uz[i] * k;
+      const s = b.type[i] === 3 ? k * 0.2 : k; // the pieces of a long bridge must not swing apart
+      b.sx[i] = Q.ux[i] * s; b.sz[i] = Q.uz[i] * s;
     }
     const sh = Q.shaking() * Math.min(1, Q.pga * 1.6);
     U.uQuake.value.set(Q.x, Q.z, Q.t, sh * 1.6);
@@ -234,6 +258,7 @@ function simulate(dt) {
     dirty = true;
     if (Q.done) { S.quake = null; U.uQuake.value.w = 0; b.sx.fill(0); b.sz.fill(0); refresh(); }
   }
+  around.simulate(dt, S.blast, S.water.level, val("exag"), R);
   if (b.update(dt, onCollapse) || dirty) { b.write(); renderer.shadowMap.needsUpdate = true; }
   if (breaking.length) { phys.postMessage({ break: breaking }); breaking = []; }
   fx.update(dt);
@@ -272,7 +297,7 @@ function size() {
 }
 addEventListener("resize", size); size();
 
-let last = performance.now(), frames = 0, since = last, tReport = 0;
+let last = performance.now(), frames = 0, since = last, tReport = 0, tAround = 0;
 const jolt = new THREE.Vector3();
 function frame(now) {
   requestAnimationFrame(frame);
@@ -296,6 +321,7 @@ function frame(now) {
   camera.position.add(jolt); renderer.render(scene, camera); camera.position.sub(jolt);
   frames++;
   if (now - tReport > 400) { tReport = now; report(); }
+  if (now - tAround > 150) { tAround = now; follow(now); around.update(camera, R); if (buildings.detail(camera)) renderer.shadowMap.needsUpdate = true; }
   if (now - since > 1000) { S.fps = (frames * 1000) / (now - since); $("#fps").textContent = `${S.fps.toFixed(0)} fps`; frames = 0; since = now; adapt(); }
 }
 // On a slow machine draw fewer pixels, but only while that really helps: a browser
@@ -325,7 +351,7 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell);
     if (c < 0 || r < 0 || c >= R.nx || r >= R.ny) {
       const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
-      if (y <= Math.max(back.height(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) !== null) { pick = [E, N]; offerArea(); } return; }
+      if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) !== null) { if (S.used) { pick = [E, N]; offerArea(); } else { $("#place").value = ""; load(E, N, true); } } return; }
       t += Math.max(4, (y - 960) * 0.8);
       continue;
     }
@@ -335,12 +361,12 @@ renderer.domElement.addEventListener("pointerup", (e) => {
   }
 });
 
-function heightAt(x, z) { return terrain.height(x, z) ?? back.height(R.west + R.w / 2 + x, R.south + R.d / 2 - z) ?? 0; }
+const farHeight = (E, N) => around.height(E, N) ?? back.height(E, N);
+function heightAt(x, z) { return terrain.height(x, z) ?? farHeight(R.west + R.w / 2 + x, R.south + R.d / 2 - z) ?? 0; }
 
-// Outside the detailed area: offer to load it, never do so unasked (it would clear the damage)
+// Outside the active area: offer to move it (a click there moves it at once if nothing has happened yet)
 function offerArea() {
-  const t = controls.target, out = Math.abs(t.x) > R.w / 2 || Math.abs(t.z) > R.d / 2;
-  S.offer = pick ?? (out ? [R.west + R.w / 2 + t.x, R.south + R.d / 2 - t.z] : null);
+  S.offer = pick;
   $("#offer").hidden = !S.offer;
 }
 $("#offer button").addEventListener("click", () => { if (S.offer) { $("#place").value = ""; load(...S.offer, true); } });
@@ -358,7 +384,7 @@ function paintMini() {
   }
   x.putImageData(im, 0, 0);
   x.fillStyle = "#d8d9da";
-  for (let k = 0; k < world.tall.length; k += 7) x.fillRect(world.tall[k] / 80, world.tall[k + 1] / 80, 1.4, 1.4);
+  for (let k = 0; k < world.tall.length; k += 7) if (world.tall[k + 3] >= 25) x.fillRect(world.tall[k] / 80, world.tall[k + 1] / 80, 1.4, 1.4);
 }
 function drawMini() {
   const x = mini.getContext("2d"), k = mini.width / 64000, ex = R.west + R.w / 2 - 800000, ey = 848000 - R.south - R.d / 2;
@@ -383,12 +409,14 @@ $("#reset").addEventListener("click", reset);
 $("#drain").addEventListener("click", () => { worker.postMessage({ sea: MEAN_SEA }); $("#drain").hidden = true; });
 $("#about-btn").addEventListener("click", () => $("#about").showModal());
 
-if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, camera, controls, renderer, aim, U, load, toGrid, fx, get b() { return buildings; }, get R() { return R; }, get surface() { return surface; } };
+if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, scene, get around() { return around; }, camera, controls, renderer, aim, U, load, toGrid, fx, get b() { return buildings; }, get R() { return R; }, get surface() { return surface; } };
 
 (async () => {
   try {
     world = await loadOverview();
     back = new Backdrop(world);
+    around = new Surroundings(back);
+    around.onCollapse = (x, y, z, size, h) => { if (Math.random() < 0.5 && Math.hypot(x - camera.position.x, z - camera.position.z) < 3000) fx.collapse(x, y, z, size, h); };
     scene.add(back.group);
     paintMini();
     $("#place").innerHTML = `<option value="">Choose a place…</option>` + Object.entries(PLACES).map(([g, l]) =>

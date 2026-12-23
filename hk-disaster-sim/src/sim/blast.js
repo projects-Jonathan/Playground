@@ -17,7 +17,7 @@ export const fireballRadius = (t) => 1.93 * Math.pow(t * 1000, 0.32);
 export const craterRadius = (t) => 0.55 * Math.cbrt(t * 1000);
 
 // Pressure at which a building collapses. type 0 podium, 1 tower, 2 light structure
-export const blastCapacity = (type, h, rnd) => (type === 2 ? 14 : h < 15 ? 32 : 45) * Math.exp(0.3 * rnd);
+export const blastCapacity = (type, h, rnd) => (type === 2 ? 14 : type === 3 ? 60 : h < 15 ? 32 : 45) * Math.exp(0.3 * rnd);
 
 export function blastLevel(p, capacity) { // 0 none .. 4 collapsed
   const r = p / capacity;

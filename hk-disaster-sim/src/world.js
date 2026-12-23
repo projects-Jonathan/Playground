@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { BRIDGE, DATA, readTile, unzip } from "./tile.js";
+import { overpressure, blastCapacity, blastLevel } from "./sim/blast.js";
+import { BANK, bankIndex, period, quakeCapacity, quakeLevel } from "./sim/quake.js";
 
 export const U = { // shared by the terrain and building shaders
   uTarget: { value: new THREE.Vector4(0, 0, 200, 1) }, // x, z, radius, visible
@@ -16,38 +19,62 @@ const QUAKE_GLSL = `
   }`;
 const share = (sh) => Object.assign(sh.uniforms, U);
 
-const DATA = new URL("../data/", import.meta.url).href;
-async function unzip(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: ${r.status}`);
-  return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-}
-
 export async function loadOverview() {
-  const [index, buf] = await Promise.all([fetch(`${DATA}index.json`).then((r) => r.json()), unzip(`${DATA}overview.bin`)]);
+  const [index, buf] = await Promise.all([fetch(`${DATA}index.json`).then((r) => r.json()), unzip("overview.bin")]);
   const nx = 800, ny = 600, n = nx * ny, dm = new Int16Array(buf, 0, n), ground = new Float32Array(n), flags = new Uint8Array(n);
   for (let i = 0; i < n; i++) { ground[i] = dm[i] / 10; flags[i] = dm[i] < 0 ? 1 : 0; }
-  return { nx, ny, cell: 80, w: 64000, d: 48000, west: 800000, south: 800000, ground, flags, tall: new Float32Array(buf, n * 2), tiles: new Set(index.tiles), buildings: index.buildings };
+  const packed = new Uint16Array(buf, n * 2), m = packed.length / 7, tall = new Float32Array(packed.length); // see tools/build_tiles.py
+  for (let f = 0; f < 7; f++) for (let i = 0; i < m; i++) tall[i * 7 + f] = packed[f * m + i] / [1, 1, 10, 10, 10, 10, 10000][f] - (f === 2 ? 100 : 0);
+  return { nx, ny, cell: 80, w: 64000, d: 48000, west: 800000, south: 800000, ground, flags, tall, tiles: new Set(index.tiles), shapes: new Set(index.shapes), buildings: index.buildings };
+}
+
+// For every 80 m cell: how high the sea must rise before it gets there (the lowest pass on the way from the coast)
+function spillLevels(ground, nx, ny) {
+  const out = new Float32Array(nx * ny).fill(1e4), todo = Array.from({ length: 1001 }, () => []); // one list per metre
+  for (let i = 0; i < out.length; i++) if (ground[i] < 0) { out[i] = 0; todo[0].push(i); }
+  for (let m = 0; m < todo.length; m++) for (let k = 0; k < todo[m].length; k++) {
+    const i = todo[m][k], c = i % nx;
+    if (Math.floor(out[i]) < m) continue; // reached earlier
+    for (const j of [c ? i - 1 : -1, c < nx - 1 ? i + 1 : -1, i - nx, i + nx]) if (j >= 0 && j < out.length) {
+      const l = Math.max(out[i], ground[j]);
+      if (l < out[j]) { out[j] = l; todo[Math.min(1000, Math.floor(l))].push(j); }
+    }
+  }
+  return out;
+}
+
+// The cells along the edge of the active area, and the sea level that floods the land just outside each
+export function rim(R, O) {
+  O.spill ??= spillLevels(O.ground, O.nx, O.ny);
+  const cells = [], spill = [];
+  const add = (r, c, dr, dc) => {
+    const a = Math.floor((848000 - R.south - R.d + r * R.cell + dr * 40) / 80), b = Math.floor((R.west - 800000 + c * R.cell + dc * 40) / 80);
+    if (a < 0 || b < 0 || a >= O.ny || b >= O.nx) return;
+    cells.push(r * R.nx + c); spill.push(O.spill[a * O.nx + b]);
+  };
+  for (let c = 0; c < R.nx; c++) { add(0, c, -1, 0); add(R.ny - 1, c, 1, 0); }
+  for (let r = 1; r < R.ny - 1; r++) { add(r, 0, 0, -1); add(r, R.nx - 1, 0, 1); }
+  return { cells: Int32Array.from(cells), spill: Float32Array.from(spill) };
 }
 
 // The detailed area: 4 x 3 km, put together from 1 km tiles. Corner in HK1980 Grid metres.
-export async function loadArea(west, south, tiles) {
+export async function loadArea(west, south, { tiles, shapes }) {
   const nx = 800, ny = 600, cell = 5, n = nx * ny, T = 200;
   const ground = new Float32Array(n).fill(-8), flags = new Uint8Array(n).fill(1), blds = [];
   const jobs = [];
   for (let j = 0; j < 3; j++) for (let i = 0; i < 4; i++) {
     const id = `${west / 1000 + i}_${south / 1000 + 2 - j}`;
-    if (tiles.has(id)) jobs.push(unzip(`${DATA}tiles/${id}.tile`).then((b) => [i, j, b]));
+    if (tiles.has(id)) jobs.push(readTile(id, shapes.has(id)).then((b) => [i, j, b]));
   }
-  for (const [i, j, buf] of await Promise.all(jobs)) {
-    const len = new Uint32Array(buf, 0, 1)[0], list = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len)));
-    const dm = new Int16Array(buf, 4 + len, T * T), fl = new Uint8Array(buf, 4 + len + T * T * 2, T * T), first = blds.length;
+  for (const [i, j, { list, dm, flags: fl }] of await Promise.all(jobs)) {
+    const first = blds.length;
     for (let r = 0; r < T; r++) for (let c = 0; c < T; c++) { const k = (j * T + r) * nx + i * T + c; ground[k] = dm[r * T + c] / 10; flags[k] = fl[r * T + c]; }
     for (const b of list) {
       for (const q of b.r) { // undo delta coding; decimetres from the area's north-west corner
         let x = i * 10000, y = j * 10000;
         for (let k = 0; k < q.length; k += 2) { x = q[k] += x; y = q[k + 1] += y; }
       }
+      b.x = i * 10000; b.y = j * 10000; b.tile = j * 4 + i;
       b.p = b.p === undefined ? -1 : b.p + first; b.n ??= "";
       blds.push(b);
     }
@@ -55,34 +82,75 @@ export async function loadArea(west, south, tiles) {
   return { west, south, nx, ny, cell, ground, flags, blds, w: nx * cell, d: ny * cell };
 }
 
+// Target rings, shock front and scorch on the ground (vW = position), inside and outside the active area
+const MARKS_DECL = `uniform vec4 uTarget; uniform vec3 uRings; uniform vec4 uShock; uniform vec3 uScorch;
+          float band(float d,float r,float w){return 1.-smoothstep(0.,w,abs(d-r));}`;
+const SCORCH = `float ds=distance(vW.xz,uScorch.xy);
+          col=mix(col,vec3(.07,.065,.06),(1.-smoothstep(uScorch.z*.4,uScorch.z+.01,ds))*.9*step(.1,uScorch.z));`;
+const MARKS = `float d=distance(vW.xz,uTarget.xy), px=max(fwidth(d)*1.6,2.);
+          vec3 o=outgoingLight;
+          if(uTarget.w>0.){
+            o=mix(o,vec3(1.,.42,.12),band(d,uTarget.z,px)*.95+step(d,uTarget.z)*.13);
+            if(uRings.x>0.) o=mix(o,vec3(1.,.72,.2),band(d,uRings.x,px)*.8);
+            if(uRings.y>0.) o=mix(o,vec3(1.,.92,.5),band(d,uRings.y,px)*.65);
+          }
+          float sd=distance(vW.xz,uShock.xy);
+          o+=vec3(1.,.93,.8)*uShock.w*band(sd,uShock.z,40.);`;
+// Grey, or the colour of the damage; blue when wet. vInfo = damage (negative: depth of water), height 0..1, tint
+const WALL_COLOUR = `        float t=vInfo.x; vec3 col=vec3(.60+.14*vInfo.z)*mix(.72,1.,smoothstep(0.,.35,vInfo.y));
+        col=mix(col,vec3(.78,.70,.42),smoothstep(0.,1.,t));
+        col=mix(col,vec3(.80,.45,.16),smoothstep(1.,2.,t));
+        col=mix(col,vec3(.55,.17,.10),smoothstep(2.,3.,t));
+        col=mix(col,vec3(.24,.21,.20),smoothstep(3.,4.,t));
+        col=mix(col,vec3(.22,.48,.72),clamp(-t*.35+step(t,-.01)*.3,0.,.85));
+        diffuseColor.rgb=col;`;
 const WIN = "abs(P.x)<1997.&&abs(P.y)<1497."; // inside the detailed area
-// Everything beyond the detailed area: all of Hong Kong on an 80 m grid, tall buildings, open sea.
+// Which 1 km tiles are drawn by Surroundings (or are open sea), so the coarse map leaves them out
+const MASK_GLSL = "uniform sampler2D uMask; bool taken(vec2 p){ return texelFetch(uMask,ivec2(clamp((p+vec2(32000.,24000.))/1000.,vec2(0.),vec2(63.,47.))),0).r>.5; }";
+// The far distance: all of Hong Kong on an 80 m grid, every building as a box, open sea.
 export class Backdrop {
   constructor(O) {
     this.O = O;
+    const mk = new Uint8Array(64 * 48).map((_, k) => (O.tiles.has(`${800 + (k % 64)}_${847 - ((k / 64) | 0)}`) ? 0 : 255));
+    this.mask = new THREE.DataTexture(mk, 64, 48, THREE.RedFormat); this.mask.needsUpdate = true;
+    const uMask = { value: this.mask };
     const g = gridGeometry(O, O.ground);
     g.computeVertexNormals();
     const mat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }); // underside closes gaps at the seam
     mat.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\n varying vec3 vW; varying float vUp;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\n vW=(modelMatrix*vec4(position,1.)).xyz; vUp=normal.y;");
-      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n varying vec3 vW; varying float vUp;")
-        .replace("#include <color_fragment>", `vec2 P=vW.xz; if(${WIN}) discard;
+      sh.uniforms.uMask = uMask;
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\n vO=position.xz; vW=(modelMatrix*vec4(position,1.)).xyz; vUp=normal.y;");
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vW; varying float vUp; varying vec2 vO; ${MASK_GLSL}`)
+        .replace("#include <color_fragment>", `vec2 P=vW.xz; if(${WIN}||taken(vO)) discard;
           float hill=smoothstep(14.,70.,vW.y)*.75+smoothstep(.96,.8,vUp)*.35;
           diffuseColor.rgb=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));`)
         .replace("#include <opaque_fragment>", "if(!gl_FrontFacing) outgoingLight=diffuseColor.rgb*.95;\n#include <opaque_fragment>");
     };
     const land = new THREE.Mesh(g, mat);
     const n = O.tall.length / 7, box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    const bm = new THREE.MeshLambertMaterial({ color: new THREE.Color().setRGB(0.6, 0.6, 0.6) });
+    box.setIndex([...box.index.array].filter((_, k) => ((k / 6) | 0) !== 3)); // no underside
+    this.level = new Uint8Array(n); this.levels = new THREE.InstancedBufferAttribute(this.level, 1);
+    box.setAttribute("level", this.levels);
+    const bm = new THREE.MeshLambertMaterial();
     bm.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader.replace("#include <begin_vertex>", `#include <begin_vertex>
-        vec2 P=(modelMatrix*vec4(instanceMatrix[3].xyz,1.)).xz; if(${WIN}) transformed*=0.;`);
+      sh.uniforms.uMask = uMask;
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", `#include <common>\n attribute float level; varying vec3 vInfo; ${MASK_GLSL}`).replace("#include <begin_vertex>", `#include <begin_vertex>
+        vInfo=vec3(level,position.y,fract(float(gl_InstanceID)*.6180339)); if(level>3.5) transformed.y*=.15;
+        vec2 P=(modelMatrix*vec4(instanceMatrix[3].xyz,1.)).xz; if(${WIN}||taken(instanceMatrix[3].xz)) transformed*=0.;`);
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n varying vec3 vInfo;").replace("#include <color_fragment>", WALL_COLOUR);
     };
     const far = new THREE.InstancedMesh(box, bm, n), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < n; i++) {
       const [x, z, b, h, w, d, a] = O.tall.subarray(i * 7, i * 7 + 7);
       far.setMatrixAt(i, m.compose(new THREE.Vector3(x - 32000, b - 4, z - 24000), q.setFromAxisAngle(up, a), new THREE.Vector3(w, h + 4, d)));
+    }
+    this.far = far;
+    this.size = new Float32Array(n); this.hs = new Float32Array(n); this.rnd = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const h = O.tall[i * 7 + 3], u = (k) => { const v = Math.sin((i + 1) * k) * 43758.5453; return v - Math.floor(v) || 1e-6; };
+      this.size[i] = Math.max(h, Math.min(60, Math.hypot(O.tall[i * 7 + 4], O.tall[i * 7 + 5]) / 30)); this.hs[i] = Math.max(3, h);
+      this.rnd[i] = Math.max(-2.5, Math.min(2.5, Math.sqrt(-2 * Math.log(u(12.9898))) * Math.cos(6.283 * u(78.233))));
     }
     this.seaUni = { uTime: { value: 0 }, uSun: { value: SUN } };
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
@@ -97,15 +165,281 @@ export class Backdrop {
     this.group = new THREE.Group();
     this.group.add(this.moving, this.sea);
   }
-  place(R) { this.moving.position.set(832000 - R.west - R.w / 2, 0, R.south + R.d / 2 - 824000); }
-  smooth(E, N) { // height between grid points, as drawn
-    const x = Math.min(798.99, Math.max(0, (E - 800000) / 80 - 0.5)), y = Math.min(598.99, Math.max(0, (848000 - N) / 80 - 0.5));
-    const c = x | 0, r = y | 0, u = x - c, v = y - r, g = this.O.ground, i = r * 800 + c;
-    return (g[i] * (1 - u) + g[i + 1] * u) * (1 - v) + (g[i + 800] * (1 - u) + g[i + 801] * u) * v;
+  // Damage of the far boxes: only a colour, and lower when collapsed
+  at(i, e) { const o = this.moving.position; return [this.O.tall[i * 7] - 32000 + o.x - e.x, this.O.tall[i * 7 + 1] - 24000 + o.z - e.z]; }
+  raise(i, l) { if (l > this.level[i]) { this.level[i] = l; this.levels.needsUpdate = true; } }
+  struck(b, r0, r1) {
+    const T = this.O.tall, o = this.moving.position, X = o.x - 32000 - b.x, Z = o.z - 24000 - b.z, a = r0 * r0, c = r1 * r1;
+    for (let i = 0; i < this.level.length; i++) {
+      const dx = T[i * 7] + X, dz = T[i * 7 + 1] + Z, d = dx * dx + dz * dz;
+      if (d >= a && d < c) this.raise(i, blastLevel(overpressure(Math.sqrt(d), b.tonnes), blastCapacity(1, this.hs[i], this.rnd[i])));
+    }
   }
+  shaken(Q, part, parts) {
+    for (let i = part; i < this.level.length; i += parts) {
+      const [x, z] = this.at(i, Q), hs = this.hs[i], k = bankIndex(period(hs) * Math.exp(0.15 * this.rnd[i]));
+      this.raise(i, quakeLevel((1.4 * Q.strength(x, z, this.O.tall[i * 7 + 2]) * Q.bank.peak[k]) / hs, quakeCapacity(1, hs, this.rnd[i])));
+    }
+  }
+  reset() { this.level.fill(0); this.levels.needsUpdate = true; }
+  // Boxes too small to see are left out; the nearest of them are about REACH away, or as far as the camera is high
+  cull(y) {
+    const s = Math.max(y, REACH * 0.85) * FAINT * 0.5; // half a pixel or so: together they still show as a town
+    let a = 0, b = this.size.length;
+    while (a < b) { const m = (a + b) >> 1; if (this.size[m] >= s) a = m + 1; else b = m; }
+    this.far.count = a;
+  }
+  place(R) { this.moving.position.set(832000 - R.west - R.w / 2, 0, R.south + R.d / 2 - 824000); }
   height(E, N) {
     const c = Math.floor((E - 800000) / 80), r = Math.floor((848000 - N) / 80);
     return c < 0 || r < 0 || c >= 800 || r >= 600 ? null : this.O.ground[r * 800 + c];
+  }
+}
+
+// Around the camera, beyond the active area: every building and the full terrain, streamed in 1 km tiles.
+// Explosions and earthquakes damage these too, but without the falling-block physics. Each building is dropped once it is too far away to make out.
+const CLOSE = 1800; // metres within which buildings have their real shape
+const REACH = 10500, DROP = 12500, FAINT = 0.0005; // metres, metres, metres of size per metre of distance
+export class Surroundings {
+  constructor(back) {
+    this.back = back; this.tiles = new Map(); this.busy = 0; this.failed = new Map();
+    this.group = new THREE.Group(); back.moving.add(this.group);
+    this.workers = Array.from({ length: Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2)) }, () => {
+      const w = new Worker(new URL("./tile.worker.js", import.meta.url), { type: "module" });
+      w.jobs = 0;
+      w.onmessage = ({ data }) => { w.jobs--; this.busy--; this.add(data); };
+      w.onerror = (e) => { console.error("tile worker:", e.message); w.jobs = 99; }; // stop using it
+      return w;
+    });
+    this.list = [...back.O.tiles].map((id) => { const [e, n] = id.split("_").map(Number); return { id, x: (e - 800) * 1000 + 500 - 32000, z: (847 - n) * 1000 + 500 - 24000, k: (847 - n) * 64 + e - 800 }; });
+    // ground triangles on a 10, 20 and 40 m grid, shared by all tiles
+    this.grids = [1, 2, 4].map((s) => {
+      const G = 101, ix = [], q = (a, b, c, d) => ix.push(a, b, c, c, b, d);
+      for (let r = 0; r < G - 1; r += s) for (let c = 0; c < G - 1; c += s) { const a = r * G + c; q(a, a + s * G, a + s, a + s * G + s); }
+      for (let i = 0; i < G - 1; i += s) {
+        const o = G * G, f = (G - 1) * G;
+        q(i, i + s, o + i, o + i + s); q(f + i, o + G + i, f + i + s, o + G + i + s);
+        q(i * G, o + 2 * G + i, (i + s) * G, o + 2 * G + i + s); q(i * G + G - 1, (i + s) * G + G - 1, o + 3 * G + i, o + 3 * G + i + s);
+      }
+      return new THREE.BufferAttribute(Uint16Array.from(ix), 1);
+    });
+    this.uni = { uClock: { value: 0 }, uSea: { value: 0 }, uExag: { value: 1 }, uBank: { value: new Float32Array(BANK * 2) } };
+    this.past = []; this.quake = null; // what has happened so far, for tiles that arrive later
+  }
+  // Damage, sway and collapse as in Buildings, but worked out from the time each building was hit
+  wallMaterial(tex) {
+    const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, flatShading: true });
+    m.onBeforeCompile = (sh) => {
+      share(sh); Object.assign(sh.uniforms, this.uni, { uState: { value: tex } });
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", `#include <common>
+        attribute float bid; uniform highp sampler2D uState; uniform float uClock,uSea,uExag; uniform vec2 uBank[${BANK}]; varying vec3 vInfo; ${QUAKE_GLSL}
+        float hsh(vec3 p){return fract(sin(dot(p,vec3(12.99,78.23,37.72)))*43758.5453);}
+        vec4 st(int k){int i=int(bid+.5)*4+k; return texelFetch(uState,ivec2(i%${TW},i/${TW}),0);}
+        float fallen(float since,float h){ float T=.8+sqrt(h/4.905)*1.25, s=max(uClock-since,0.)/T; return min(1.,s*s); }`)
+        .replace("#include <begin_vertex>", `
+        vec4 a=st(0), b=st(1), c=st(2), e=st(3); // centre, base, height / pendulum, shaking, tint, type / level, since, tilt / what is left, drop of the podium
+        vec3 q=position*.1, rest=q;
+        float y0=q.y-a.z, f=clamp(y0/a.w,0.,1.), p=c.x>0.?fallen(c.y,a.w):0.;
+        float j=hsh(rest), j2=hsh(rest.zyx+3.1), low=step(e.x,.35);
+        float yy=y0*mix(1.,e.x*(1.+(j-.5)*1.1*low),p);
+        vec2 rel=q.xz-a.xy; rel+=(vec2(j,j2)-.5)*p*low*min(a.w*.22,16.)*(1.-.5*f);
+        vec2 tilt=c.zw*p; float ang=length(tilt);
+        if(ang>1e-4){ vec2 d=tilt/ang; float al=dot(rel,d), s=sin(ang), k=cos(ang); rel+=d*(al*k+max(yy,0.)*s-al); yy=yy*k-al*s*f; }
+        vec2 sway=uBank[int(b.x+.5)]*b.y; sway*=min(uExag,a.w*.16/(length(sway)+1e-6))*(b.w>2.5?.2:1.);
+        rel+=sway*pow(f,1.4)*(1.-p);
+        q=vec3(a.x+rel.x, a.z+yy-(e.y>0.?e.y*fallen(e.z,e.w):0.), a.y+rel.y);
+        q.y+=quakeLift((modelMatrix*vec4(a.x*10.,0.,a.y*10.,1.)).xz);
+        vec3 transformed=q*10.;
+        float wet=b.w>2.5?0.:uSea-max(a.z,0.); // the sea is flat out here
+        vInfo=vec3(c.x>0.?c.x*min(1.,p*3.):(uSea>1.6&&wet>.3?-wet:0.),f,b.z);`);
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n varying vec3 vInfo;")
+        .replace("#include <color_fragment>", WALL_COLOUR);
+    };
+    return m;
+  }
+  landMaterial(shade) {
+    const m = new THREE.MeshLambertMaterial();
+    m.onBeforeCompile = (sh) => {
+      share(sh); sh.uniforms.uShade = { value: shade };
+      sh.vertexShader = sh.vertexShader.replace("#include <common>", `#include <common>\n varying vec3 vL,vW; varying float vUp; ${QUAKE_GLSL}`)
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\n vL=position*.1; vUp=normal.y; vW=(modelMatrix*vec4(position,1.)).xyz; transformed.y+=quakeLift(vW.xz)*10.;");
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n varying vec3 vL,vW; varying float vUp; uniform sampler2D uShade; ${MARKS_DECL}`)
+        .replace("#include <color_fragment>", `
+          float hill=smoothstep(14.,70.,vL.y)*.75+smoothstep(.96,.8,vUp)*.35;
+          vec3 col=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));
+          col=mix(col,vec3(.30,.31,.28),smoothstep(1.5,-1.,vL.y));
+          ${SCORCH}
+          diffuseColor.rgb=col;`)
+        .replace("#include <opaque_fragment>", `${MARKS}\n outgoingLight=o;\n #include <opaque_fragment>`)
+        .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\n reflectedLight.directDiffuse*=texture2D(uShade,vL.xz*.001+.5).r;");
+    };
+    return m;
+  }
+  wallGeometry(d) {
+    const h = new THREE.BufferGeometry(), wp = new THREE.InterleavedBuffer(d.walls, 4);
+    h.setAttribute("position", new THREE.InterleavedBufferAttribute(wp, 3, 0));
+    h.setAttribute("bid", new THREE.InterleavedBufferAttribute(wp, 1, 3));
+    h.setIndex(new THREE.BufferAttribute(d.index, 1));
+    h.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 3500, 0), 9500); // decimetres
+    return h;
+  }
+  add(d) {
+    const t = this.tiles.get(d.id);
+    if (!t) return;
+    if (d.error && t.ready) { t.asked = performance.now() + 20000; return; } // keep what is there
+    if (d.error) { // try again later, a few times
+      this.tiles.delete(d.id);
+      const n = (this.failed.get(d.id)?.n ?? 0) + 1;
+      this.failed.set(d.id, { n, at: performance.now() + (n < 4 ? 4000 * n : 1e12) });
+      if (n === 4) console.warn(`map tile ${d.id}: ${d.error}`);
+      return;
+    }
+    if (t.ready) { // the same buildings, finer or coarser
+      t.walls.geometry.dispose(); t.walls.geometry = this.wallGeometry(d);
+      Object.assign(t, { real: d.shapes, asked: false, sizes: d.sizes, ends: d.ends });
+      return;
+    }
+    const shade = new THREE.DataTexture(d.shade, 400, 400, THREE.RedFormat);
+    shade.magFilter = THREE.LinearFilter; shade.minFilter = THREE.LinearMipmapLinearFilter; shade.generateMipmaps = true; shade.needsUpdate = true;
+    const g = new THREE.BufferGeometry(), lp = new THREE.InterleavedBuffer(d.land, 4);
+    g.setAttribute("position", new THREE.InterleavedBufferAttribute(lp, 3, 0));
+    g.setAttribute("normal", new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(d.normal, 4), 3, 0, true));
+    g.setIndex(this.grids[0]);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 3500, 0), 9500); // decimetres
+    const land = new THREE.Mesh(g, this.landMaterial(shade)), B = this.stateOf(t, d.meta), walls = new THREE.Mesh(this.wallGeometry(d), this.wallMaterial(B.tex));
+    walls.renderOrder = -1;
+    Object.assign(t, { ready: true, B, real: d.shapes, land, walls, shade, sizes: d.sizes, ends: d.ends, y: d.land });
+    for (const m of [land, walls]) { m.position.set(t.x, 0, t.z); m.scale.setScalar(0.1); m.visible = false; this.group.add(m); }
+    this.back.mask.image.data[t.k] = 255; this.back.mask.needsUpdate = true;
+  }
+  // --- damage outside the active area. Positions are in the active area's frame, as everywhere else.
+  stateOf(t, m) {
+    const n = m.length / 8, H = Math.max(1, Math.ceil((n * 4) / TW)), D = new Float32Array(TW * H * 4), tex = new THREE.DataTexture(D, TW, H, THREE.RGBAFormat, THREE.FloatType);
+    const B = { n, m, D, tex, level: new Uint8Array(n), rnd: new Float32Array(n), hs: new Float32Array(n), kids: new Map(), far: 0 };
+    let seed = (t.k * 7919 + 17) % 2147483647;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < n; i++) {
+      const [x, z, base, h, type, p, tint] = m.subarray(i * 8, i * 8 + 8), k = i * 16;
+      B.rnd[i] = Math.max(-2.5, Math.min(2.5, Math.sqrt(-2 * Math.log(rand() + 1e-9)) * Math.cos(6.283 * rand())));
+      B.hs[i] = Math.max(3, p >= 0 ? h + base - m[p * 8 + 2] : h);
+      if (p >= 0) B.kids.set(p, [...(B.kids.get(p) ?? []), i]);
+      D.set([x, z, base, h, bankIndex(period(B.hs[i]) * Math.exp(0.15 * B.rnd[i])), 0, tint, type, 0, 0, 0, 0, 1, 0, 0, 1], k);
+    }
+    for (const e of this.past) e.quake ? this.shaken(t, B, e.quake, true) : this.struck(t, B, e.blast, -1, e.blast.r, true);
+    if (this.quake) this.brace(t, B, this.quake);
+    tex.needsUpdate = true;
+    return B;
+  }
+  hit(t, B, i, level, dx, dz, done) {
+    if (level <= B.level[i]) return;
+    B.level[i] = level;
+    const { D, m } = B, k = i * 16, r = Math.random(), l = Math.hypot(dx, dz), a = Math.random() * 6.283, h = m[i * 8 + 3], bridge = m[i * 8 + 4] === BRIDGE;
+    let lean = level === 4 ? (h > m[i * 8 + 7] * 5 ? 0.25 + 0.45 * r : 0.12 * r) : level === 3 ? 0.03 + 0.07 * r : level === 2 ? 0.012 * r : 0;
+    if (bridge) lean *= 0.06;
+    const since = done ? -1e4 : this.uni.uClock.value + Math.random() * 0.1;
+    D.set([level, since, (l ? dx / l : Math.cos(a)) * lean, (l ? dz / l : Math.sin(a)) * lean], k + 8);
+    D[k + 12] = level === 4 ? (bridge ? 0.03 : 0.08 + 0.12 * r) : level === 3 ? 0.72 + 0.25 * r : 1;
+    if (level >= 3) for (const c of B.kids.get(i) ?? []) { // what stands on it comes down with it
+      if (level === 4) this.hit(t, B, c, 4, dx, dz, done);
+      D.set([h * (1 - D[k + 12]), since, h], c * 16 + 13);
+    }
+    if (level === 4 && !done) this.onCollapse?.(m[i * 8] + t.x + this.back.moving.position.x, m[i * 8 + 2], m[i * 8 + 1] + t.z + this.back.moving.position.z, m[i * 8 + 7], h);
+    B.tex.needsUpdate = true;
+  }
+  struck(t, B, b, r0, r1, done) { // the shock front moved from r0 to r1
+    const o = this.back.moving.position, X = t.x + o.x - b.x, Z = t.z + o.z - b.z, D = Math.hypot(X, Z);
+    if (D - 900 > r1 || D + 900 < r0) return;
+    for (let i = 0; i < B.n; i++) {
+      const dx = B.m[i * 8] + X, dz = B.m[i * 8 + 1] + Z, d = Math.hypot(dx, dz);
+      if (d > r0 && d <= r1) this.hit(t, B, i, blastLevel(overpressure(d, b.tonnes), blastCapacity(B.m[i * 8 + 4], B.hs[i], B.rnd[i])), dx, dz, done);
+    }
+  }
+  brace(t, B, Q) { // how hard each building is shaken
+    const o = this.back.moving.position, X = t.x + o.x - Q.x, Z = t.z + o.z - Q.z;
+    for (let i = 0; i < B.n; i++) B.D[i * 16 + 5] = Q.strength(B.m[i * 8] + X, B.m[i * 8 + 1] + Z, B.m[i * 8 + 2]);
+    B.tex.needsUpdate = true;
+  }
+  shaken(t, B, Q, done) {
+    if (done) this.brace(t, B, Q);
+    for (let i = 0; i < B.n; i++) {
+      const k = i * 16, l = quakeLevel((1.4 * B.D[k + 5] * Q.bank.peak[B.D[k + 4]]) / B.hs[i], quakeCapacity(B.m[i * 8 + 4], B.hs[i], B.rnd[i]));
+      if (l > B.level[i]) this.hit(t, B, i, l, 0, 0, done);
+    }
+  }
+  startBlast(b) { this.past.push({ blast: b }); b.told = 0; }
+  startQuake(Q) { this.past.push({ quake: Q }); this.quake = Q; for (const t of this.tiles.values()) if (t.ready) this.brace(t, t.B, Q); }
+  simulate(dt, blast, sea, exag, R) {
+    const u = this.uni, Q = this.quake, all = [...this.tiles.values()].filter((t) => t.ready && !this.inside(t, R));
+    u.uClock.value += dt; u.uSea.value = sea; u.uExag.value = exag;
+    if (blast && blast.r > blast.told) { for (const t of all) this.struck(t, t.B, blast, blast.told || -1, blast.r); blast.told = blast.r; }
+    this.tick = ((this.tick ?? 0) + 1) % 20; // the far boxes can lag a little
+    if (blast && !(this.tick % 10)) { this.back.struck(blast, blast.farTold ?? 0, blast.r); blast.farTold = blast.r; }
+    if (Q) {
+      this.back.shaken(Q, this.tick, 20);
+      u.uBank.value.set(Q.bank.u);
+      this.turn = ((this.turn ?? 0) + 1) % 12; // a few tiles each frame
+      all.forEach((t, k) => { if (k % 12 === this.turn) this.shaken(t, t.B, Q); });
+      if (Q.done) { this.quake = null; u.uBank.value.fill(0); }
+    }
+  }
+  reset() {
+    this.past = []; this.quake = null; this.uni.uBank.value.fill(0); this.back.reset();
+    for (const { ready, B } of this.tiles.values()) if (ready) {
+      B.level.fill(0);
+      for (let i = 0; i < B.n; i++) { B.D[i * 16 + 5] = 0; B.D.set([0, 0, 0, 0, 1, 0, 0, 1], i * 16 + 8); }
+      B.tex.needsUpdate = true;
+    }
+  }
+  inside(t, R) { const o = this.back.moving.position; return Math.abs(t.x + o.x) < R.w / 2 && Math.abs(t.z + o.z) < R.d / 2; }
+  drop(t) {
+    this.tiles.delete(t.id);
+    if (!t.ready) return;
+    this.group.remove(t.land, t.walls);
+    t.land.geometry.setIndex(null); // the grid is shared, keep it
+    t.land.geometry.dispose(); t.walls.geometry.dispose(); t.land.material.dispose(); t.walls.material.dispose(); t.shade.dispose(); t.B.tex.dispose();
+    this.back.mask.image.data[t.k] = 0; this.back.mask.needsUpdate = true;
+  }
+  update(camera, R) {
+    const o = this.back.moving.position, cx = camera.position.x - o.x, cy = camera.position.y, cz = camera.position.z - o.z;
+    const e = camera.matrixWorld.elements, fx = -e[8], fz = -e[10], ax = -o.x, az = -o.z; // looking along f; active area is centred at a
+    for (const t of this.tiles.values()) if (Math.hypot(t.x - cx, cy, t.z - cz) > DROP) this.drop(t);
+    const inside = (t) => Math.abs(t.x - ax) < R.w / 2 && Math.abs(t.z - az) < R.d / 2, want = [];
+    for (const t of this.list) {
+      const dx = t.x - cx, dz = t.z - cz, d = Math.hypot(dx, cy, dz);
+      if (d > REACH || inside(t) || this.tiles.has(t.id) || this.failed.get(t.id)?.at > performance.now()) continue;
+      want.push([d + (dx * fx + dz * fz < -800 ? 6000 : 0), t]); // what is behind the camera can wait
+    }
+    for (const t of this.tiles.values()) { // close by: the real shapes; far off: back to blocks
+      if (!t.ready || inside(t) || !this.back.O.shapes.has(t.id) || t.asked === true || t.asked > performance.now()) continue;
+      const d = Math.hypot(Math.max(0, Math.abs(t.x - cx) - 500), cy, Math.max(0, Math.abs(t.z - cz) - 500));
+      if (t.real ? d > CLOSE * 1.6 : d < CLOSE) want.push([d + (t.real ? 9000 : 1500), t, !t.real]);
+    }
+    want.sort((a, b) => a[0] - b[0]);
+    for (const [, t, shapes] of want) {
+      const w = this.workers.reduce((a, b) => (b.jobs < a.jobs ? b : a));
+      if (w.jobs >= 2) break;
+      w.jobs++; this.busy++;
+      if (t.ready) t.asked = true; else this.tiles.set(t.id, { ...t, ready: false });
+      w.postMessage({ id: t.id, shapes: !!shapes, only: !!t.ready });
+    }
+    this.waiting = want.length; this.back.cull(cy);
+    for (const t of this.tiles.values()) {
+      if (!t.ready) continue;
+      const show = !inside(t), d = Math.max(0, Math.hypot(t.x - cx, cy, t.z - cz) - 700);
+      t.land.visible = show;
+      const s = this.grids[d < 2500 ? 0 : d < 5500 ? 1 : 2];
+      if (t.land.geometry.index !== s) t.land.geometry.setIndex(s);
+      let a = 0, b = t.sizes.length;
+      while (a < b) { const m = (a + b) >> 1; if (t.sizes[m] >= d * FAINT) a = m + 1; else b = m; }
+      t.walls.visible = show && a > 0;
+      if (a) t.walls.geometry.setDrawRange(0, t.ends[a - 1]);
+    }
+  }
+  height(E, N) { // null where no tile is loaded
+    const t = this.tiles.get(`${Math.floor(E / 1000)}_${Math.floor(N / 1000)}`);
+    if (!t?.ready) return null;
+    const c = Math.round((((E % 1000) + 1000) % 1000) / 10), r = Math.round((1000 - (((N % 1000) + 1000) % 1000)) / 10);
+    return t.y[(r * 101 + c) * 4 + 1] / 10;
   }
 }
 
@@ -152,8 +486,8 @@ export function gridGeometry(R, y) {
 }
 
 export class Terrain {
-  constructor(R, outside) { // outside(x, z): height of the far map, to close the seam
-    this.R = R; this.outside = outside; this.y = R.ground.slice();
+  constructor(R) {
+    this.R = R; this.y = R.ground.slice();
     const g = (this.geo = gridGeometry(R, this.y));
     g.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(this.y.length * 3), 3));
     this.normals(0, R.ny);
@@ -167,25 +501,15 @@ export class Terrain {
       sh.fragmentShader = sh.fragmentShader
         .replace("#include <common>", `#include <common>
           varying vec3 vW; varying float vUp;
-          uniform vec4 uTarget; uniform vec3 uRings; uniform vec4 uShock; uniform vec3 uScorch;
-          float band(float d,float r,float w){return 1.-smoothstep(0.,w,abs(d-r));}`)
+          ${MARKS_DECL}`)
         .replace("#include <color_fragment>", `
           float hill=smoothstep(14.,70.,vW.y)*.75+smoothstep(.96,.8,vUp)*.35;
           vec3 col=mix(vec3(.50,.51,.52),vec3(.27,.35,.27),clamp(hill,0.,1.));
           col=mix(col,vec3(.30,.31,.28),smoothstep(1.5,-1.,vW.y));
-          float ds=distance(vW.xz,uScorch.xy);
-          col=mix(col,vec3(.07,.065,.06),(1.-smoothstep(uScorch.z*.4,uScorch.z+.01,ds))*.9*step(.1,uScorch.z));
+          ${SCORCH}
           diffuseColor.rgb=col;`)
         .replace("#include <opaque_fragment>", `
-          float d=distance(vW.xz,uTarget.xy), px=max(fwidth(d)*1.6,2.);
-          vec3 o=outgoingLight;
-          if(uTarget.w>0.){
-            o=mix(o,vec3(1.,.42,.12),band(d,uTarget.z,px)*.95+step(d,uTarget.z)*.13);
-            if(uRings.x>0.) o=mix(o,vec3(1.,.72,.2),band(d,uRings.x,px)*.8);
-            if(uRings.y>0.) o=mix(o,vec3(1.,.92,.5),band(d,uRings.y,px)*.65);
-          }
-          float sd=distance(vW.xz,uShock.xy);
-          o+=vec3(1.,.93,.8)*uShock.w*band(sd,uShock.z,40.);
+          ${MARKS}
           outgoingLight=o;
           #include <opaque_fragment>`);
     };
@@ -196,7 +520,7 @@ export class Terrain {
     this.group.add(this.mesh, this.skirt());
   }
 
-  skirt() { // wall along the edge, up to whichever map is higher there
+  skirt() { // wall down from the edge, to close the seam
     const { R } = this, p = [], bottom = -25, ix = [];
     const edge = [];
     const at = (r, c) => edge.push([(c + 0.5) * R.cell - R.w / 2, this.y[r * R.nx + c], (r + 0.5) * R.cell - R.d / 2]);
@@ -205,7 +529,7 @@ export class Terrain {
     for (let c = R.nx - 1; c >= 0; c--) at(R.ny - 1, c);
     for (let r = R.ny - 1; r >= 0; r--) at(r, 0);
     edge.forEach(([x, y, z], i) => {
-      p.push(x, Math.max(y, this.outside(x, z)), z, x, bottom, z);
+      p.push(x, y, z, x, bottom, z);
       if (i) { const a = i * 2; ix.push(a - 2, a - 1, a, a, a - 1, a + 1); }
     });
     const g = new THREE.BufferGeometry();
@@ -282,7 +606,7 @@ export class Buildings {
     this.tex = new THREE.DataTexture(new Float32Array(TW * Math.ceil((n * TEXELS) / TW) * 4), TW, Math.ceil((n * TEXELS) / TW), THREE.RGBAFormat, THREE.FloatType);
     let seed = 12345;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const pos = [], id = [], idx = [];
+    const pos = [], id = [], parts = Array.from({ length: 12 }, () => ({ real: [], plain: [] }));
     let v = 0;
     B.forEach((b, i) => {
       const rings = b.r.map((q) => { const o = []; for (let k = 0; k < q.length; k += 2) o.push(new THREE.Vector2(q[k] / 10 - R.w / 2, q[k + 1] / 10 - R.d / 2)); return o; });
@@ -295,6 +619,13 @@ export class Buildings {
       this.ground[i] = b.p >= 0 ? this.base[b.p] : b.b;
       this.hs[i] = Math.max(3, this.h[i] + this.base[i] - this.ground[i]);
       this.box.set(orientedBox(rings[0], b.b, this.h[i]), i * 7);
+      const { real, plain } = parts[b.tile], idx = [];
+      if (b.f) { // its real shape, for when the camera is near
+        const s = v - b.first, q = b.v;
+        for (let k = 0; k < q.length; k += 4) { pos.push((q[k] + b.x) / 10 - R.w / 2, q[k + 2] / 10, (q[k + 1] + b.y) / 10 - R.d / 2); id.push(i); v++; }
+        for (const k of b.f) real.push(s + k);
+        if (b.t === BRIDGE) { for (const k of b.f) plain.push(s + k); return; } // no plain block: it would be a wall
+      }
       const lo = b.p >= 0 ? b.b - 0.5 : b.b - 4, hi = b.b + this.h[i], first = v;
       for (const ring of rings) {
         const s = v, m = ring.length;
@@ -302,13 +633,10 @@ export class Buildings {
         for (let k = 0; k < m; k++) { const a = s + k * 2, c = s + ((k + 1) % m) * 2; idx.push(a, c, a + 1, a + 1, c, c + 1); }
       }
       for (const f of THREE.ShapeUtils.triangulateShape(rings[0], rings.slice(1))) idx.push(...f.map((k) => first + k * 2 + 1));
+      for (const k of idx) { plain.push(k); if (!b.f) real.push(k); }
     });
     this.cells();
-    const g = (this.geo = new THREE.BufferGeometry());
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute("bid", new THREE.Float32BufferAttribute(id, 1));
-    g.setIndex(idx);
-    this.triangles = idx.length / 3;
+    const aPos = new THREE.Float32BufferAttribute(pos, 3), aId = new THREE.Float32BufferAttribute(id, 1);
     const uni = { uState: { value: this.tex } };
     const vs = (sh) => {
       share(sh); Object.assign(sh.uniforms, uni);
@@ -336,25 +664,37 @@ export class Buildings {
     mat.onBeforeCompile = (sh) => {
       vs(sh);
       sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
-        varying vec3 vInfo;`).replace("#include <color_fragment>", `
-        float t=vInfo.x; vec3 col=vec3(.60+.14*vInfo.z)*mix(.72,1.,smoothstep(0.,.35,vInfo.y));
-        col=mix(col,vec3(.78,.70,.42),smoothstep(0.,1.,t));
-        col=mix(col,vec3(.80,.45,.16),smoothstep(1.,2.,t));
-        col=mix(col,vec3(.55,.17,.10),smoothstep(2.,3.,t));
-        col=mix(col,vec3(.24,.21,.20),smoothstep(3.,4.,t));
-        col=mix(col,vec3(.22,.48,.72),clamp(-t*.35+step(t,-.01)*.3,0.,.85));
-        diffuseColor.rgb=col;`);
+        varying vec3 vInfo;`).replace("#include <color_fragment>", WALL_COLOUR);
     };
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
     depth.onBeforeCompile = vs;
-    this.mesh = new THREE.Mesh(g, mat);
-    this.mesh.customDepthMaterial = depth;
-    this.mesh.castShadow = this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -1; // before the ground, so hidden ground is never shaded
+    // one mesh per map tile, with the real shapes for close by and plain blocks for far away
+    this.mesh = new THREE.Group(); this.mat = mat; this.depth = depth; this.chunks = [];
+    parts.forEach(({ real, plain }, k) => {
+      if (!real.length) return;
+      const g = new THREE.BufferGeometry(), at = new THREE.Vector3((k % 4) * 1000 - 1500, 150, ((k / 4) | 0) * 1000 - 1000);
+      g.setAttribute("position", aPos); g.setAttribute("bid", aId);
+      const c = { at, mesh: new THREE.Mesh(g, mat), real: new THREE.BufferAttribute(Uint32Array.from(real), 1), plain: new THREE.BufferAttribute(Uint32Array.from(plain), 1) };
+      g.setIndex(c.real);
+      g.boundingSphere = new THREE.Sphere(at, 1100); // with room for sway and buildings across the edge
+      c.mesh.customDepthMaterial = depth;
+      c.mesh.castShadow = c.mesh.receiveShadow = true;
+      c.mesh.renderOrder = -1; // before the ground, so hidden ground is never shaded
+      this.mesh.add(c.mesh); this.chunks.push(c);
+    });
     this.sx = new Float32Array(n); this.sz = new Float32Array(n);
     this.moving = false;
     this.write();
+  }
+
+  detail(camera) { // true if something changed
+    let changed = false;
+    for (const { at, mesh, real, plain } of this.chunks) {
+      const p = camera.position, dx = Math.max(0, Math.abs(p.x - at.x) - 500), dz = Math.max(0, Math.abs(p.z - at.z) - 500);
+      const d = Math.hypot(dx, p.y, dz), now = mesh.geometry.index === real, want = d < (now ? CLOSE * 1.15 : CLOSE) ? real : plain;
+      if (mesh.geometry.index !== want) { mesh.geometry.setIndex(want); changed = true; }
+    }
+    return changed;
   }
 
   cells() { // which building covers each 5 m cell (for picking and for flood depth)
@@ -362,6 +702,7 @@ export class Buildings {
     this.top = new Float32Array(nx * ny).fill(-99); this.owner = new Int32Array(nx * ny).fill(-1);
     this.shore = [];
     R.blds.forEach((b, i) => {
+      if (b.t === BRIDGE) { this.shore.push([]); return; } // the ground below stays open
       const q = b.r[0], m = q.length, list = new Set();
       let x0 = 1e9, x1 = 0, y0 = 1e9, y1 = 0;
       for (let k = 0; k < m; k += 2) { x0 = Math.min(x0, q[k]); x1 = Math.max(x1, q[k]); y0 = Math.min(y0, q[k + 1]); y1 = Math.max(y1, q[k + 1]); }
@@ -390,6 +731,7 @@ export class Buildings {
     if (level === 4) { this.resid[i] = 0.08 + 0.12 * r; lean = this.h[i] > this.size[i] * 5 ? 0.25 + 0.45 * r : 0.12 * r; }
     else if (level === 3) { this.resid[i] = 0.72 + 0.25 * r; lean = 0.03 + 0.07 * r; }
     else if (level === 2) lean = 0.012 * r;
+    if (this.type[i] === BRIDGE) { lean *= 0.06; if (level === 4) this.resid[i] = 0.03; } // long: a small tilt is plenty; the deck drops flat
     this.tiltX[i] = (dx / l) * lean; this.tiltZ[i] = (dz / l) * lean;
     // worse damage later: fall again from the start
     if (this.p[i] >= 1 || this.p[i] === 0) { this.p[i] = 0; this.pv[i] = 0; this.wait[i] = delay; }
@@ -452,7 +794,7 @@ export class Buildings {
     for (const k of ["level", "wet", "p", "pv", "wait", "tiltX", "tiltZ", "sx", "sz", "gone"]) this[k].fill(0);
     this.resid.fill(1); this.moving = false; this.write();
   }
-  dispose() { this.geo.dispose(); this.tex.dispose(); this.mesh.material.dispose(); }
+  dispose() { for (const c of this.chunks) c.mesh.geometry.dispose(); this.tex.dispose(); this.mat.dispose(); this.depth.dispose(); }
 }
 
 export class Water {
@@ -471,7 +813,7 @@ export class Water {
           float s=texelFetch(uS,q,0).r; vD=s-texelFetch(uB,q,0).r;
           vP=vec3(position.x,s,position.z);
           gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`,
-      fragmentShader: waterFS("if(vD<.02) discard;", "mix(.55,.9,k)*smoothstep(.02,.12,vD)"),
+      fragmentShader: waterFS("if(vD<.02) discard;", "mix(mix(.55,.9,k),1.,smoothstep(6.,8.,vD))*smoothstep(.02,.12,vD)"),
     }));
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;
