@@ -1,0 +1,112 @@
+// Shallow-water flood on a regular grid ("local inertial" scheme, Bates et al. 2010).
+// Heights are metres above Hong Kong Principal Datum (mPD). No DOM or three.js here.
+export const MEAN_SEA = 1.3; // approximate mean sea level, mPD
+const G = 9.81, N2 = 0.04 * 0.04, DRY = 0.01, TH = 0.8;
+
+export class Flood {
+  constructor(ground, flags, nx, ny, cell) {
+    Object.assign(this, { z: ground, nx, ny, cell });
+    const n = nx * ny;
+    this.sea = new Uint8Array(n);
+    this.wall = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { this.sea[i] = flags[i] & 1; this.wall[i] = (flags[i] >> 1) & 1; }
+    this.h = new Float32Array(n);
+    this.qx = new Float32Array(n); // flow between cell i and i+1, m2/s
+    this.qy = new Float32Array(n); // flow between cell i and i+nx
+    this.reset();
+  }
+
+  reset() {
+    this.h.fill(0); this.qx.fill(0); this.qy.fill(0);
+    this.t = 0; this.level = MEAN_SEA; this.goal = MEAN_SEA; this.rate = 0.05;
+    this.rain = null; this.hmax = 0.1; this.running = false;
+    this.applySea();
+  }
+
+  applySea() {
+    const { h, z, sea, level } = this;
+    for (let i = 0; i < h.length; i++) if (sea[i]) h[i] = level - z[i];
+  }
+
+  // Sea climbs (or falls) to `level` over about two simulated minutes.
+  setSea(level) {
+    this.goal = level;
+    this.rate = Math.max(0.02, Math.abs(level - this.level) / 120);
+    this.running = true;
+  }
+
+  // mm/h over a circle, for `duration` simulated seconds.
+  setRain(x, y, radius, mmPerHour, duration) {
+    const { nx, ny, cell, sea, wall } = this, cells = [];
+    let all = 0;
+    for (let r = 0; r < ny; r++) for (let c = 0; c < nx; c++) {
+      const dx = (c + 0.5) * cell - x, dy = (r + 0.5) * cell - y, i = r * nx + c;
+      if (dx * dx + dy * dy > radius * radius || sea[i]) continue;
+      all++;
+      if (!wall[i]) cells.push(i);
+    }
+    // rain on roofs runs off into the streets
+    const share = cells.length ? all / cells.length : 0;
+    this.rain = { cells: Int32Array.from(cells), rate: (mmPerHour / 3.6e6) * share, until: this.t + duration };
+    this.running = true;
+  }
+
+  // One time step; returns its length in seconds.
+  step(maxDt = 2) {
+    const { z, h, qx, qy, nx, ny, cell, sea, wall } = this;
+    const dt = Math.min(maxDt, (0.6 * cell) / Math.sqrt(G * Math.max(this.hmax, 0.05)));
+    if (this.level !== this.goal) {
+      const d = this.goal - this.level, m = this.rate * dt;
+      this.level = Math.abs(d) <= m ? this.goal : this.level + Math.sign(d) * m;
+      this.applySea();
+    }
+    if (this.rain) {
+      if (this.t >= this.rain.until) this.rain = null;
+      else { const { cells, rate } = this.rain; for (let k = 0; k < cells.length; k++) h[cells[k]] += rate * dt; }
+    }
+    const gdt = G * dt, inv = 1 / cell, cap = cell / (4 * dt);
+    let hfMax = 0;
+    for (let dir = 0; dir < 2; dir++) {
+      const q = dir ? qy : qx, off = dir ? nx : 1;
+      const rEnd = dir ? ny - 1 : ny, cEnd = dir ? nx : nx - 1;
+      for (let r = 0; r < rEnd; r++) for (let i = r * nx, e = i + cEnd; i < e; i++) {
+        const j = i + off, hi = h[i], hj = h[j];
+        if ((hi < DRY && hj < DRY) || wall[i] || wall[j] || (sea[i] && sea[j])) { q[i] = 0; continue; }
+        const zi = z[i], zj = z[j], ei = zi + hi, ej = zj + hj;
+        const hf = (ei > ej ? ei : ej) - (zi > zj ? zi : zj);
+        if (hf < DRY) { q[i] = 0; continue; }
+        if (hf > hfMax) hfMax = hf;
+        // blend with neighbouring flow along the same axis (de Almeida et al. 2012): stops ripples
+        const a0 = q[i], q0 = TH * a0 + (1 - TH) * 0.5 * ((i >= off ? q[i - off] : a0) + (j < q.length ? q[j] : a0));
+        let v = (q0 + gdt * hf * (ei - ej) * inv) / (1 + (gdt * N2 * Math.abs(q0)) / (hf * hf * Math.cbrt(hf)));
+        // no faster than critical flow, and never more water than the source cell holds
+        const lim = Math.min(hf * Math.sqrt(G * hf), (v > 0 ? hi : hj) * cap);
+        q[i] = v > lim ? lim : v < -lim ? -lim : v;
+      }
+    }
+    const k = dt * inv;
+    for (let r = 0; r < ny; r++) for (let c = 0, i = r * nx; c < nx; c++, i++) {
+      if (sea[i]) continue;
+      const net = (c ? qx[i - 1] : 0) - qx[i] + (r ? qy[i - nx] : 0) - qy[i];
+      if (net !== 0) { const v = h[i] + net * k; h[i] = v > 0 ? v : 0; }
+    }
+    this.hmax = hfMax;
+    this.t += dt;
+    return dt;
+  }
+
+  // Water surface for drawing. Dry cells borrow a wet neighbour's level so shorelines look clean.
+  surface(out) {
+    const { z, h, nx, ny, wall } = this;
+    for (let r = 0; r < ny; r++) for (let c = 0, i = r * nx; c < nx; c++, i++) {
+      if (h[i] > 0.03) { out[i] = z[i] + h[i]; continue; }
+      let s = 0, n = 0;
+      if (c && h[i - 1] > 0.03) { s += z[i - 1] + h[i - 1]; n++; }
+      if (c < nx - 1 && h[i + 1] > 0.03) { s += z[i + 1] + h[i + 1]; n++; }
+      if (r && h[i - nx] > 0.03) { s += z[i - nx] + h[i - nx]; n++; }
+      if (r < ny - 1 && h[i + nx] > 0.03) { s += z[i + nx] + h[i + nx]; n++; }
+      out[i] = !n ? z[i] - 3 : wall[i] ? s / n : Math.min(s / n, z[i] - 0.05);
+    }
+    return out;
+  }
+}
