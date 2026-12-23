@@ -407,7 +407,7 @@ function show(c, s) { // a moment of the past: what changed, and the small state
 }
 const smallNow = () => ({
   sea: S.water?.level ?? MEAN_SEA, wave: S.wave && S.map ? "on" : "off", clock: around.uni.uClock.value, bank: around.uni.uBank.value.slice(), shards: fx.shards.uni.uNow.value,
-  shock: Float32Array.from(U.uShock.value.toArray()), quake: Float32Array.from(U.uQuake.value.toArray()), scorch: U.uScorch.value.toArray().join(), dome: fx.suni.uA.value,
+  shock: Float32Array.from(U.uShock.value.toArray()), quake: Float32Array.from(U.uQuake.value.toArray()), scorch: U.uScorch.value.toArray().join(), dome: fx.suni.uA.value, domeAt: fx.dome.position.toArray().join(),
   ball: fx.age >= 0 ? { slow: fx.slow, R: fx.R, o: fx.o } : null, age: fx.age, craters: String(S.craters?.length ?? 0), shake: S.shake, counts: S.counts, extra: S.extra, time: S.clock,
 });
 function small(s) {
@@ -415,7 +415,7 @@ function small(s) {
   if (s.wave === "off") back.hideWave(); else if (back.waves) { back.waves.visible = true; U.uWaveOn.value = 1; }
   around.uni.uClock.value = s.clock; around.uni.uBank.value.set(s.bank); fx.shards.uni.uNow.value = s.shards; fx.shards.mesh.visible = s.shards < fx.shards.until;
   U.uShock.value.fromArray(s.shock); U.uQuake.value.fromArray(s.quake); U.uScorch.value.fromArray(s.scorch.split(",").map(Number));
-  fx.shock(s.shock[2], s.dome); fx.pose(s.ball ? { ...s.ball, age: Math.max(0, s.age) } : { age: -1 });
+  fx.dome.position.fromArray(s.domeAt.split(",").map(Number)); fx.shock(s.shock[2], s.dome); fx.pose(s.ball ? { ...s.ball, age: Math.max(0, s.age) } : { age: -1 });
   if (terrain.dug !== +s.craters) { pits((S.craters ?? []).slice(0, +s.craters)); terrain.dug = +s.craters; }
   if (s.counts) results(s.counts, s.extra);
   S.clock = s.time; S.jolt = s.shake;

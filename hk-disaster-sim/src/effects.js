@@ -209,7 +209,7 @@ export class Effects {
 
   explode(x, y, z, tonnes, groundAt) {
     const R = (this.R = fireballRadius(tonnes));
-    this.o = [x, y, z]; this.age = 0; this.ball.visible = this.dome.visible = true; this.groundAt = groundAt;
+    this.o = [x, y, z]; this.age = 0; this.dome.position.set(x, y, z); this.ball.visible = this.dome.visible = true; this.groundAt = groundAt;
     this.slow = Math.max(1, Math.pow(R / 18, 0.6)); // big fireballs evolve more slowly
     const n = Math.min(850, 150 + R * 3) | 0;
     for (let k = 0; k < n; k++) {
