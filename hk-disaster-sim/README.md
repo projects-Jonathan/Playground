@@ -19,7 +19,7 @@ Then open http://localhost:8765/hk-disaster-sim/. It has to be served; opening t
 - Craters of big explosions are deeper than real ones, for show.
 - Tsunami: click two places in the sea; the wave leaves the line towards the active
   area. An earthquake with its target in the sea sets one off by itself if it is strong and shallow enough.
-- The see-through wall on the line shows the wave at its real height, 1 m to 1 km. It gets lower on its way, a 1 km one to roughly half.
+- The see-through wall on the line shows the wave at its real height, 1 m to 1 km. Over 30 m it keeps that height until it has passed the area.
 - God mode (the switch at the top of the panel) swaps the disasters for powers: a ball of water, a nuclear bomb (on the ground
   or in the air), a meteor (a tsunami too if it hits open sea), a tornado and a laser. For the last two, click the
   start and then the end. Only the ball of water has to be inside the active area.
@@ -52,7 +52,7 @@ This is a visual toy. Do not use it for planning, safety or engineering.
 - **Tsunami:** shallow-water flow over the whole map on the 80 m grid, which sets the sea level around the active area's
   5 m grid (one way only). Sea depths are not in the data: they are guessed from the distance to land (8-28 m). The lift of
   the sea bed in an earthquake uses the average slip of Wells & Coppersmith (1994) in a simple round shape. No breaking waves, so big ones pile up too high in narrow bays.
-  Waves over 30 m are made longer than lower ones, or they would sink away before they arrive.
+  Waves over 30 m are topped up on their way, for show; otherwise they would sink to less than half before they arrive.
 - **Explosion:** pressure follows a published open-air TNT formula. No shielding or reflection between
   buildings, no heat, fire or radiation. Building strengths are guesses with random variation.
 - **God mode:** for show. The meteor is much slower than a real one, the bomb is drawn larger than it is, the air burst is a

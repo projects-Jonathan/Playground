@@ -117,12 +117,36 @@ export class Tsunami extends Flood {
     }
     for (let i = 0; i < up.length; i++) h[i] += up[i];
     this.quiet = 0;
+    if (s.line && s.height > 30) (this.held ??= []).push({ ...s, nX, nY, long, t0: this.t, next: this.t });
+  }
+
+  // Water this high would sink to less than half on its way. For show, a wave over 30 m is topped up where it has arrived,
+  // until it has passed the place it was sent to; then it runs out by itself.
+  hold() {
+    const { nx, cell, z, h, base, t } = this;
+    for (const s of this.held) {
+      if (t < s.next) continue;
+      s.next = t + 1;
+      const [x0, y0, x1, y1] = s.line, l = Math.hypot(x1 - x0, y1 - y0) || 1, ax = (x1 - x0) / l, ay = (y1 - y0) / l, w = EDGE * 0.7, tail = w * s.long, side = 900 * Math.sqrt(s.long);
+      const way = (s.toward[0] - (x0 + x1) / 2) * s.nX + (s.toward[1] - (y0 + y1) / 2) * s.nY, crest = (t - s.t0) * Math.sqrt(G * (s.height + 20)) * 0.8;
+      if (crest > way + 2500) { s.over = true; continue; }
+      const few = s.height * 0.12;
+      for (let i = 0; i < h.length; i++) {
+        const e = z[i] + h[i] - base;
+        if (h[i] < 1 || e < few || e > s.height) continue; // not there yet
+        const x = (i % nx + 0.5) * cell - x0, y = (((i / nx) | 0) + 0.5) * cell - y0, a = x * ax + y * ay, d = x * s.nX + y * s.nY - crest, past = Math.max(0, -a, a - l);
+        const want = s.height * Math.exp(-((past / side) ** 2) - (d / (d < 0 ? tail : w)) ** 2);
+        if (want > e) h[i] += (want - e) * 0.3;
+      }
+    }
+    this.held = this.held.filter((s) => !s.over);
   }
 
   step(maxDt) {
     const { h, z, rim, old, cell } = this;
     for (let k = 0; k < rim.length; k++) old[k] = h[rim[k][0]] + z[rim[k][0]];
     const dt = super.step(maxDt);
+    if (this.held?.length) this.hold();
     for (let k = 0; k < rim.length; k++) { // waves leave the map
       const [i, j] = rim[k], a = Math.min(1, (Math.sqrt(G * Math.max(0.1, h[j])) * dt) / cell);
       h[i] = Math.max(0, old[k] + a * (h[j] + z[j] - old[k]) - z[i]);

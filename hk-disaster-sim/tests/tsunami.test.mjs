@@ -59,3 +59,12 @@ test("the suggested line is close by, and its wave comes when it should", () => 
     assert.ok(due < 900 && first > 0 && Math.abs(first - due) < 60 && top > 1.5, name);
   }
 });
+
+test("a huge wave is still as high when it arrives", () => {
+  const c = new Crossing(ground, nx, ny, 80, [32000, 30000, 36000, 33000]), { line, go } = c.line(), w = new Tsunami(ground, nx, ny, 80, MEAN_SEA), sea = [];
+  for (let i = 0; i < nx * ny; i++) if (c.time[i] === 0) sea.push(i);
+  w.add({ height: 1000, line, toward: [34000, 31500] });
+  let top = 0;
+  while (w.t < 90) { w.step(2.4); for (const i of sea) top = Math.max(top, w.eta(i) - MEAN_SEA); }
+  assert.ok(top > 900 && top < 1150 && w.h.every(Number.isFinite), `${top}`);
+});
