@@ -1,7 +1,7 @@
 import { Flood } from "./sim/flood.js";
 import { Tsunami } from "./sim/tsunami.js";
 // Runs the water off the main thread so the view stays smooth.
-let f, speed = 20, last = 0, spare = [], owed = false, run = 0, timer = 0, maps = [], drawn = -1;
+let f, speed = 20, last = 0, spare = [], owed = false, run = 0, timer = 0, maps = [], drawn = -1, dug = false;
 
 function tick() {
   timer = 0;
@@ -25,7 +25,8 @@ function send() {
     if (w.most < 0.04 && w.t > 600) { f.wave = null; f.applySea(); postMessage({ calm: true, run }); }
   }
   f.surface(buf);
-  postMessage({ surface: buf, t: f.t, level: f.level, raining: !!f.rain, peak: f.peak, waiting: f.waiting, over: !f.running, run }, [buf.buffer]);
+  postMessage({ surface: buf, t: f.t, level: f.level, raining: !!f.rain, peak: f.peak, waiting: f.waiting, over: !f.running, dug, run }, [buf.buffer]);
+  dug = false;
 }
 onmessage = ({ data: m }) => {
   if (m.init) {
@@ -45,6 +46,7 @@ onmessage = ({ data: m }) => {
   if (m.spareMap) maps.push(m.spareMap);
   if (m.spare) { spare.push(m.spare); if (owed) send(); }
   if (m.speed !== undefined) speed = m.speed;
+  if (m.dig) { f.dig(...m.dig); dug = true; send(); }
   if (m.sea !== undefined) f.setSea(m.sea);
   if (m.rain) f.setRain(...m.rain);
   if (m.reset) { run = m.reset; f.reset(); send(); }

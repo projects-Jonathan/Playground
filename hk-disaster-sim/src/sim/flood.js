@@ -15,10 +15,24 @@ export class Flood {
     this.qx = new Float32Array(n); // flow between cell i and i+1, m2/s
     this.qy = new Float32Array(n); // flow between cell i and i+nx
     this.th = TH; this.n2 = N2;
+    this.z0 = ground.slice(); this.wall0 = this.wall.slice();
     this.reset();
   }
 
+  // A crater: new heights of the ground, open to water within r metres of x, y (from the north-west corner)
+  dig(ground, x, y, r) {
+    const { z, h, sea, wall, nx, cell } = this;
+    for (let i = 0; i < z.length; i++) {
+      if (sea[i]) continue;
+      if (wall[i] && Math.hypot((i % nx + 0.5) * cell - x, (((i / nx) | 0) + 0.5) * cell - y) < r) wall[i] = 0;
+      if (h[i] > 0) h[i] = Math.max(0, h[i] + z[i] - ground[i]);
+      z[i] = ground[i];
+    }
+    if (this.t > 0) { this.running = true; this.most = this.calm = 0; }
+  }
+
   reset() {
+    this.z.set(this.z0); this.wall.set(this.wall0);
     this.wave = null; this.waiting = false; this.busy = 0; this.most = 0; this.calm = 0;
     this.h.fill(0); this.qx.fill(0); this.qy.fill(0);
     this.t = 0; this.level = MEAN_SEA; this.goal = MEAN_SEA; this.rate = 0.05;

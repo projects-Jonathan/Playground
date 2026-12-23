@@ -14,7 +14,9 @@ Then open http://localhost:8765/hk-disaster-sim/. It has to be served; opening t
 
 - Click the 3D view to set the target. Drag to move, right-drag to turn and tilt, wheel to zoom (right out
   to the whole territory). The active area, 4 x 3 km, follows the view until something is
-  damaged; after that, click outside it to move it, which clears the damage.
+  damaged. Explosions and earthquakes can be set anywhere, any number of times; falling blocks and
+  detailed flooding stay within the active area, and only rain asks to move it, which clears the damage.
+- Craters of big explosions are deeper than real ones, for show.
 - Tsunami: click two places in the sea; the wave leaves the line towards the active
   area. An earthquake with its target in the sea sets one off by itself if it is strong and shallow enough.
 - Until you draw a line, the tsunami starts from one in open water nearby, and the panel says when it arrives.
@@ -35,7 +37,7 @@ This is a visual toy. Do not use it for planning, safety or engineering.
 - **Roads and tunnels:** centre lines from the road network, with estimated widths. The ground is shaped into ramps
   (7%) up to bridge decks and down to tunnel entrances. The depth of tunnels is estimated (at most 5% steep,
   12 m below the surface where possible); "Show road tunnels" draws them through the ground. They take no damage or water.
-- **Active area:** falling rubble, craters and flowing water exist only in the active 4 x 3 km. Around it the same
+- **Active area:** falling rubble and flowing water exist only in the active 4 x 3 km. Around it the same
   map is streamed in to about 10 km: explosions and earthquakes damage it by the same rules, but buildings collapse
   in a simpler way and the sea rises as a flat sheet. Beyond that every building
   is a simple box on an 80 m terrain grid; damage there is only a colour.

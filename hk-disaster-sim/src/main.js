@@ -49,7 +49,7 @@ async function load(E, N, stay = false, quiet = false) {
     const next = await loadArea(corner(E, 2000, 800000, 860000), corner(N, 1500, 800000, 845000), world);
     if (quiet && S.used) return;
     const old = R;
-    worker?.terminate(); S.map = null; S.crossing = null;
+    worker?.terminate(); S.bed = null; U.uPits.value.forEach((v) => v.set(0, 0, 0, 0)); S.map = null; S.crossing = null;
     if (terrain) { scene.remove(terrain.group, buildings.mesh, water.mesh); terrain.dispose(); buildings.dispose(); water.dispose(); }
     R = next; terrain = new Terrain(R); buildings = new Buildings(R, terrain); water = new Water(R, terrain);
     scene.add(terrain.group, buildings.mesh, water.mesh);
@@ -69,7 +69,7 @@ async function load(E, N, stay = false, quiet = false) {
       if (data.run !== S.run) { worker.postMessage({ spare: data.surface }, [data.surface.buffer]); return; } // from before a reset
       const old = surface; surface = data.surface; S.water = data;
       if (tape.live) water.set(surface);
-      if (S.used && tape.due("water")) tape.put("water", surface);
+      if (S.used && (tape.due("water") || (data.dug && tape.live))) tape.put("water", surface);
       if (old) worker.postMessage({ spare: old }, [old.buffer]);
     };
     worker.onerror = (e) => console.error("flood worker:", e.message);
@@ -294,14 +294,21 @@ function run() {
     sendWave({ height: val("wave"), line: S.line.flatMap(xy), toward: xy([m[0] + n[0] * 1000, m[1] + n[1] * 1000]) });
   } else if (S.mode === "blast") {
     if (S.blast) endBlast();
-    const { x, y: z } = S.target, t = tonnes(), y = terrain.height(x, z) ?? 0;
+    const { x, y: z } = S.target, t = tonnes(), y = heightAt(x, z);
     S.blast = new Blast(x, z, t); around.startBlast(S.blast);
     // farthest first, so finished buildings can be popped off the end
-    S.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).sort((a, b) => b[0] - a[0]);
+    S.queue = Array.from({ length: buildings.n }, (_, i) => [Math.hypot(buildings.cx[i] - x, buildings.cz[i] - z), i]).filter((q) => q[0] < 6500).sort((a, b) => b[0] - a[0]);
     const cr = craterRadius(t);
-    if (cr > R.cell && y > 0.5) { terrain.crater(x, z, cr); (S.craters ??= []).push([x, z, cr]); phys.postMessage({ ground: terrain.solid() }); }
+    if (cr > R.cell && !seaAt(x, z)) {
+      const sea = [], m = Math.min(cr * 1.8, 260);
+      for (let a = -m; a <= m; a += 10) for (let b = -m; b <= m; b += 10) if (seaAt(x + a, z + b)) sea.push(x + a, z + b);
+      (S.craters ??= []).push({ x, z, r: cr, y, sea }); pits(S.craters);
+      worker.postMessage({ dig: [S.bed, x + R.w / 2, z + R.d / 2, cr > 40 ? cr * 0.9 : 0] });
+      if (Math.abs(x) < R.w / 2 + cr * 2 && Math.abs(z) < R.d / 2 + cr * 2) phys.postMessage({ ground: S.bed });
+      S.blast.pit = cr > 40 ? cr : 0; // nothing is left of what stood in a big crater
+    }
     U.uScorch.value.set(x, z, fireballRadius(t) * 1.6);
-    fx.explode(x, Math.max(y, MEAN_SEA), z, t, (a, b) => terrain.height(a, b));
+    fx.explode(x, Math.max(y, MEAN_SEA), z, t, heightAt);
     S.shake = Math.min(1, 0.25 + Math.log10(t + 1) * 0.2);
   } else {
     const b = buildings;
@@ -314,6 +321,17 @@ function run() {
   }
   refresh();
 }
+function seaAt(x, z) {
+  const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell);
+  if (c >= 0 && r >= 0 && c < R.nx && r < R.ny) return !!(R.flags[r * R.nx + c] & 1);
+  const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
+  return around.isSea(E, N) ?? !(back.height(E, N) >= 0);
+}
+function pits(list) { // the ground with these craters in it
+  terrain.reset(); for (const p of list) terrain.crater(p);
+  around.dig(list); S.bed = terrain.solid(); water.dig(S.bed);
+  U.uPits.value.forEach((v, k) => { const p = list[list.length - 1 - k]; if (p) v.set(p.x, p.z, p.r, p.y); else v.set(0, 0, 0, 0); });
+}
 function endBlast() { S.blast = null; U.uShock.value.w = 0; fx.shock(1, 0); }
 
 function clear() {
@@ -323,7 +341,7 @@ function clear() {
 }
 function reset() {
   if (!busy()) return;
-  clear(); terrain.reset(); buildings.reset(); worker.postMessage({ reset: ++S.run }); S.water = { t: 0, level: MEAN_SEA }; phys.postMessage({ reset: ++S.physRun });
+  clear(); pits([]); buildings.reset(); worker.postMessage({ reset: ++S.run }); S.water = { t: 0, level: MEAN_SEA }; phys.postMessage({ reset: ++S.physRun });
   renderer.shadowMap.needsUpdate = true; refresh();
 }
 
@@ -344,6 +362,10 @@ function simulate(dt) {
       const l = blastLevel(p, cap), near = d / (fireballRadius(B.tonnes) * 1.2), dx = b.cx[i] - B.x, dz = b.cz[i] - B.z;
       // the front of a building bursts at once; the rest gives way a moment later
       if (l > b.level[i] && b.type[i] < 3 && d < 3500) fx.facade(b.box.subarray(i * 7, i * 7 + 7), dx, dz, l, near < 1, b.parent[i] < 0 ? b.base[i] : b.ground[i]);
+      if (B.pit) {
+        const [bx, bz, , , bw, bd, a] = b.box.subarray(i * 7, i * 7 + 7), c = Math.cos(a), s = Math.sin(a), ex = B.x - bx, ez = B.z - bz;
+        if (d < B.pit || Math.hypot(Math.max(0, Math.abs(ex * c - ez * s) - bw / 2), Math.max(0, Math.abs(ex * s + ez * c) - bd / 2)) < B.pit * 0.8) { b.gone[i] = 1; b.resid[i] = 0; breaking.push({ i, whole: true, list: new Float32Array(0), angle: 0 }); dirty = true; }
+      }
       b.hit(i, l, dx, dz, near < 1 ? 0 : 0.08 + Math.random() * 0.4, { kind: "blast", x: B.x, z: B.z, near, push: Math.min(32, 5 + (p / cap) * 4) });
     }
     const s = Math.min(1, overpressure(r, B.tonnes) / 40);
@@ -394,7 +416,7 @@ function small(s) {
   around.uni.uClock.value = s.clock; around.uni.uBank.value.set(s.bank); fx.shards.uni.uNow.value = s.shards; fx.shards.mesh.visible = s.shards < fx.shards.until;
   U.uShock.value.fromArray(s.shock); U.uQuake.value.fromArray(s.quake); U.uScorch.value.fromArray(s.scorch.split(",").map(Number));
   fx.shock(s.shock[2], s.dome); fx.pose(s.ball ? { ...s.ball, age: Math.max(0, s.age) } : { age: -1 });
-  if (terrain.dug !== +s.craters) { terrain.reset(); for (const q of (S.craters ?? []).slice(0, +s.craters)) terrain.crater(...q); terrain.dug = +s.craters; }
+  if (terrain.dug !== +s.craters) { pits((S.craters ?? []).slice(0, +s.craters)); terrain.dug = +s.craters; }
   if (s.counts) results(s.counts, s.extra);
   S.clock = s.time; S.jolt = s.shake;
   renderer.shadowMap.needsUpdate = true;
@@ -463,7 +485,7 @@ $("#live").addEventListener("click", () => { seek(tape.end); if (!S.over) play(t
 $("#seek").addEventListener("input", (e) => { S.dragging = true; seek((e.target.value / 1000) * tape.end); });
 $("#seek").addEventListener("change", () => { S.dragging = false; });
 addEventListener("keydown", (e) => {
-  if (!S.used || $("#about").open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("button,input,a")) return;
+  if (!S.used || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("button,input,a")) return;
   if (e.code === "Space") $("#play").click(); else if (e.code === "ArrowLeft") $("#back5").click(); else if (e.code === "ArrowRight") $("#fwd5").click(); else return;
   e.preventDefault();
 });
@@ -479,8 +501,8 @@ function report() {
   const out = [];
   if (surface && (S.water.t > 0 || wetInfo)) {
     let area = 0, deep = 0;
-    for (let i = 0; i < surface.length; i++) if (!(R.flags[i] & 3)) { const d = surface[i] - R.ground[i]; if (d > 0.1) { area++; if (d > deep) deep = d; } }
-    const wet = buildings.soak(surface, R.ground);
+    for (let i = 0; i < surface.length; i++) if (!(R.flags[i] & 3)) { const d = surface[i] - (S.bed ?? R.ground)[i]; if (d > 0.1) { area++; if (d > deep) deep = d; } }
+    const wet = buildings.soak(surface, S.bed ?? R.ground);
     buildings.write(); S.drawn = true;
     wetInfo = `${S.wave ? "Normal sea" : "Sea level"}: ${S.water.level.toFixed(1)} m${S.water.raining ? ", raining" : ""}\nLand flooded: ${((area * R.cell * R.cell) / 1e6).toFixed(2)} km²\nBuildings reached: ${wet.toLocaleString()}\nDeepest: ${deep.toFixed(1)} m\nFlood time: ${(S.water.t / 60).toFixed(1)} min`;
     out.push(wetInfo);
@@ -490,6 +512,8 @@ function report() {
   if (S.quake) out.push(`Shaking: ${Math.min(S.quake.t, S.quake.seconds).toFixed(0)} of ${S.quake.seconds.toFixed(0)} s\nPeak shaking: ${S.quake.pga.toFixed(2)} g`);
   if (S.blast) out.push(`Shock front: ${Math.round(S.blast.r)} m`);
   if (S.blocks) out.push(`Falling blocks: ${S.awake.toLocaleString()} of ${S.blocks.toLocaleString()}`);
+  const [some, all] = S.used ? around.damaged() : [0, 0];
+  if (some) out.push(`Damaged farther out: ${some.toLocaleString()}`, `Collapsed farther out: ${all.toLocaleString()}`);
   S.extra = out.join("\n").split("\n").filter(Boolean).map((l) => { const [a, b] = l.split(": "); return `<div>${a}<b>${b}</b></div>`; }).join("");
   results(S.counts, S.extra); offerArea();
 }
@@ -586,7 +610,9 @@ renderer.domElement.addEventListener("pointerup", (e) => {
     const c = Math.floor((x + R.w / 2) / R.cell), r = Math.floor((z + R.d / 2) / R.cell);
     if (c < 0 || r < 0 || c >= R.nx || r >= R.ny) {
       const E = R.west + R.w / 2 + x, N = R.south + R.d / 2 - z;
-      if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) < 0 && S.mode === "wave") setEnd(E, N); else if (back.height(E, N) < 0 && S.mode === "quake") { pick = null; aim(x, z); offerArea(); } else if (back.height(E, N) !== null) { if (S.used) { pick = [E, N]; offerArea(); } else { load(E, N, true); } } return; }
+      if (y <= Math.max(farHeight(E, N) ?? 0, MEAN_SEA)) { if (back.height(E, N) < 0 && S.mode === "wave") setEnd(E, N); else if (back.height(E, N) !== null && S.mode !== "wave" && (S.used || (S.mode === "quake" && back.height(E, N) < 0))) { // anywhere on the map; only rain needs the detailed area
+        pick = S.mode === "flood" && S.flood === "rain" ? [E, N] : null; if (S.mode !== "flood") aim(x, z); offerArea();
+      } else if (back.height(E, N) !== null && !S.used) load(E, N, true); return; }
       t += Math.max(4, (y - 960) * 0.8);
       continue;
     }
@@ -606,7 +632,7 @@ function offerArea() {
 }
 $("#offer button").addEventListener("click", () => { if (S.offer) { load(...S.offer, true); } });
 
-$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.mode; S.end = null; refresh(); }));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => { S.mode = b.dataset.mode; S.end = null; pick = null; refresh(); }));
 $$("[data-flood]").forEach((b) => b.addEventListener("click", () => { S.flood = b.dataset.flood; refresh(); }));
 $$("[data-level]").forEach((b) => b.addEventListener("click", () => { $("#level").value = b.dataset.level; refresh(); }));
 $$("input[type=range]").forEach((e) => e.addEventListener("input", refresh));
@@ -614,7 +640,6 @@ $("#run").addEventListener("click", run);
 $("#reset").addEventListener("click", reset);
 $("#drain").addEventListener("click", () => { toLive(); play(true); worker.postMessage({ sea: MEAN_SEA }); $("#drain").hidden = true; });
 $("#tunnels").addEventListener("change", (e) => { back.tunnels[1].visible = e.target.checked; });
-$("#about-btn").addEventListener("click", () => $("#about").showModal());
 
 if (["localhost", "127.0.0.1"].includes(location.hostname)) window.sim = { S, tape, seek, play, scene, get around() { return around; }, camera, controls, renderer, aim, U, load, fx, get b() { return buildings; }, get R() { return R; }, get surface() { return surface; } };
 

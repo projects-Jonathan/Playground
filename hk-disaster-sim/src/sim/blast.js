@@ -15,6 +15,8 @@ export function radiusFor(kPa, tonnes) {
 
 export const fireballRadius = (t) => 1.93 * Math.pow(t * 1000, 0.32);
 export const craterRadius = (t) => 0.55 * Math.cbrt(t * 1000);
+// A small charge leaves a bowl; the bigger it is, the more it is a pit. Deeper than a real one, for show
+export const craterDepth = (radius) => radius * (0.35 + 0.45 * Math.max(0, Math.min(1, Math.log10(radius / 12))));
 
 // Pressure at which a building collapses. type 0 podium, 1 tower, 2 light structure
 export const blastCapacity = (type, h, rnd) => (type === 2 ? 14 : type === 3 ? 60 : h < 15 ? 32 : 45) * Math.exp(0.3 * rnd);
